@@ -9,8 +9,15 @@ health auditor (scoring out of 100), automated best-setting recommendations,
 instant revert-and-fix controls, batched IMAP bounce harvesting, and sub-millisecond
 in-memory state management.
 
-Key Innovations in v5.0:
-1. Interactive Visual Setup Wizard (No CLI flags required):
+Key Innovations in v5.1:
+1. Free GitHub Auto-Updater & Version Manager:
+   - Native update detection querying the free public GitHub Releases API on launch or via menu ([U]).
+   - Pulls release changelogs and version notes directly into the terminal.
+   - One-click update with syntax check (ast.parse), automated .bak backup, and atomic file replacement.
+2. ASABCore Brand Integrity Guard & Anti-Tamper Sentinel:
+   - Hardcoded cryptographic SHA-256 signature anchors protect official ASABCore branding.
+   - Halts execution and points users back to official repository if brand identifiers are modified or stripped.
+3. Interactive Visual Setup Wizard (No CLI flags required):
    - Executive terminal dashboard presenting every setting with detailed PROS and CONS.
    - Choose operation modes, pacing profiles, mail providers, and batch queues with simple number prompts.
 2. Domain Health & Reputation Auditor (Score / 100):
@@ -1361,11 +1368,12 @@ class GitHubAutoUpdater:
                     # Identify download URL for script
                     download_url = None
                     for asset in data.get("assets", []):
-                        if asset.get("name") in ["titan_mailer_modular.py", "asabcore_outreach.py"]:
+                        aname = asset.get("name", "")
+                        if aname.endswith(".py") or aname in ["titan_mailer_modular.py", "ASABCore_Universal_Outreach_Engine_v5.1.py"]:
                             download_url = asset.get("browser_download_url")
                             break
                     if not download_url:
-                        download_url = f"https://raw.githubusercontent.com/{target_repo}/{remote_tag}/titan_mailer_modular.py"
+                        download_url = f"https://raw.githubusercontent.com/{target_repo}/{remote_tag}/ASABCore_Universal_Outreach_Engine_v5.1.py"
 
                     return {
                         "status": "success",
