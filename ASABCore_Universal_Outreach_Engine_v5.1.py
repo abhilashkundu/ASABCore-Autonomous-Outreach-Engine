@@ -1,0 +1,2496 @@
+#!/usr/bin/env python3
+"""
+ASABCore Universal Outreach Engine (v5.1 - Universal All-in-One Edition)
+=========================================================================
+Enterprise-grade, anti-bot email automation engine with interactive setup wizard,
+universal email provider support (Titan/GoDaddy, Microsoft 365, Google Workspace,
+Yahoo, Zoho, cPanel/Webmail, Custom SMTP/IMAP), real-time DNS & domain reputation
+health auditor (scoring out of 100), automated best-setting recommendations,
+instant revert-and-fix controls, batched IMAP bounce harvesting, and sub-millisecond
+in-memory state management.
+
+Key Innovations in v5.0:
+1. Interactive Visual Setup Wizard (No CLI flags required):
+   - Executive terminal dashboard presenting every setting with detailed PROS and CONS.
+   - Choose operation modes, pacing profiles, mail providers, and batch queues with simple number prompts.
+2. Domain Health & Reputation Auditor (Score / 100):
+   - Probes live DNS for SPF (Sender Policy Framework), DMARC policy enforcement, and MX records.
+   - Analyzes local delivery history and historical bounce rates.
+   - Awards a composite Health Score out of 100 (Grade A+ to F).
+   - Auto-recommends optimal pacing and batch sizes, explaining exactly what changed and why.
+3. Real-Time Pre-Flight Safety & Risk Alerts:
+   - Automated detection of risky configurations (e.g. TURBO speed on live sends, unverified
+     templates, unresolved placeholder brackets, or exceeding provider daily quotas).
+   - Instant Revert & Fix Hub: Modify any setting with 1 keypress before any email is dispatched.
+4. Universal Multi-Provider & Reseller Architecture:
+   - GoDaddy / Titan Mail (SSL 465 / STARTTLS 587)
+   - GoDaddy / Microsoft 365 / Office 365 (STARTTLS 587)
+   - Google Workspace / Gmail (SSL 465 / 587, App Password guidance)
+   - Yahoo Mail (SSL 465, App Password guidance)
+   - Zoho Mail / Workplace (SSL 465 / 587)
+   - Namecheap PrivateEmail (SSL 465)
+   - Webmail / cPanel / Hostinger / Bluehost (mail.<domain>)
+   - Custom SMTP / IMAP Server configuration
+5. Blazing Fast State Engine (O(1) Memory Caching + Append Journaling):
+   - Fast in-memory sets (O(1) hash lookups) for instant recipient deduplication and suppression checks.
+   - Dual-tier persistence: High-speed append-only JSONL transaction journal for 0ms disk writes per send,
+     backed by auto-consolidated atomic JSON snapshots.
+   - 100% crash-proof: Automatically replays pending journal transactions on boot.
+6. Batched IMAP Bounce Harvesting & Global Suppression:
+   - IMAP bounce fetching and deletion executes in batched network queries.
+   - Automatically logs bounced leads to 'unsuccessful.csv' and permanently suppresses them across all future batches.
+   - Auto-deletes daemon delivery notices from your Inbox.
+7. macOS Anti-Sleep Sentinel:
+   - Native 'caffeinate' maintains background execution whether plugged in or on battery.
+
+Author: ASABCore Executive Team (COO Edition v5.1 - GitHub Auto-Updater & Anti-Tamper Sentinel)
+"""
+
+import os
+import sys
+import urllib.request
+import urllib.error
+import webbrowser
+import ast
+import re
+import time
+import json
+import csv
+import glob
+import random
+import socket
+import smtplib
+import imaplib
+import email
+import getpass
+import hashlib
+import shutil
+import subprocess
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+from email.utils import formatdate, make_msgid
+
+# --- VERSION & BRAND ANCHORS ---
+CURRENT_VERSION = "5.1.0"
+DEFAULT_GITHUB_REPO = "abhilashkundu/ASABCore-Autonomous-Outreach-Engine"
+OFFICIAL_REPO_URL = f"https://github.com/{DEFAULT_GITHUB_REPO}"
+BRAND_NAME = "ASABCore"
+BRAND_LEGAL = "Copyright © 2026 ASABCore Systems. Licensed under GNU GPLv3."
+
+# --- CONSTANTS & CONFIGURATION ---
+STATE_DIR_NAME = ".outreach_state"
+PROCESSED_FILES_RECORD = "processed_files.json"
+SENT_RECIPIENTS_RECORD = "sent_recipients.json"
+FAILED_RECIPIENTS_RECORD = "failed_recipients.json"
+SUPPRESSION_LIST_RECORD = "suppression_list.json"
+CHECKPOINTS_RECORD = "checkpoints.json"
+JOURNAL_LOG_RECORD = "journal.jsonl"
+EXECUTION_LOG_FILE = "execution.log"
+CONFIG_FILE_RECORD = "config.json"
+UNSUCCESSFUL_CSV_NAME = "unsuccessful.csv"
+
+FAST_SOCKET_TIMEOUT = 10  # Seconds
+
+# Universal Mail Providers and Reseller Presets
+MAIL_PROVIDERS = {
+    "godaddy_titan": {
+        "id": "godaddy_titan",
+        "name": "GoDaddy / Titan Mail",
+        "description": "Titan Professional Mail hosted or purchased through GoDaddy",
+        "smtp_hosts": ["smtp.titan.email", "smtpout.secureserver.net"],
+        "smtp_ports": [465, 587],
+        "default_smtp_port": 465,
+        "use_ssl": True,
+        "imap_hosts": ["imap.titan.email", "imap.secureserver.net"],
+        "imap_port": 993,
+        "daily_safe_limit": 150,
+        "pros": "Custom domain professional identity; high cold outreach delivery rates; native IMAP bounce sync.",
+        "cons": "Requires domain DNS authentication (SPF, DKIM) configured on GoDaddy.",
+        "auth_notes": "Enter your full custom domain email address and webmail password."
+    },
+    "godaddy_m365": {
+        "id": "godaddy_m365",
+        "name": "GoDaddy / Microsoft 365 (Office 365)",
+        "description": "Microsoft 365 / Exchange mailbox purchased through GoDaddy",
+        "smtp_hosts": ["smtp.office365.com", "smtp-mail.outlook.com"],
+        "smtp_ports": [587, 465],
+        "default_smtp_port": 587,
+        "use_ssl": False,  # Uses STARTTLS on port 587
+        "imap_hosts": ["outlook.office365.com"],
+        "imap_port": 993,
+        "daily_safe_limit": 150,
+        "pros": "Enterprise Microsoft sender reputation and high corporate deliverability.",
+        "cons": "Requires 'SMTP AUTH' enabled in M365 Admin, or an App Password if MFA is enabled.",
+        "auth_notes": "Use full email and password. If 2FA is active, generate a Microsoft App Password."
+    },
+    "google_workspace": {
+        "id": "google_workspace",
+        "name": "Google Workspace / Gmail",
+        "description": "Personal @gmail.com or Google Workspace on your domain (via Google or GoDaddy/Wix)",
+        "smtp_hosts": ["smtp.gmail.com"],
+        "smtp_ports": [465, 587],
+        "default_smtp_port": 465,
+        "use_ssl": True,
+        "imap_hosts": ["imap.gmail.com"],
+        "imap_port": 993,
+        "daily_safe_limit": 100,
+        "pros": "Unmatched sender deliverability into Google/Gmail inboxes.",
+        "cons": "Requires a 16-character Google App Password (2-Step Verification required); daily cold limits.",
+        "auth_notes": "IMPORTANT: You MUST generate a 16-character App Password at https://myaccount.google.com/apppasswords. Your regular password will be rejected."
+    },
+    "yahoo": {
+        "id": "yahoo",
+        "name": "Yahoo Mail / Yahoo Plus",
+        "description": "Personal @yahoo.com or Yahoo Small Business email",
+        "smtp_hosts": ["smtp.mail.yahoo.com"],
+        "smtp_ports": [465, 587],
+        "default_smtp_port": 465,
+        "use_ssl": True,
+        "imap_hosts": ["imap.mail.yahoo.com"],
+        "imap_port": 993,
+        "daily_safe_limit": 100,
+        "pros": "Simple secondary mailbox setup.",
+        "cons": "Requires a Yahoo App Password; conservative hourly rate limits.",
+        "auth_notes": "Generate an App Password in Yahoo Account Security -> Manage App Passwords."
+    },
+    "zoho": {
+        "id": "zoho",
+        "name": "Zoho Mail / Workplace",
+        "description": "Zoho Mail for corporate domains or personal accounts",
+        "smtp_hosts": ["smtppro.zoho.com", "smtp.zoho.com"],
+        "smtp_ports": [465, 587],
+        "default_smtp_port": 465,
+        "use_ssl": True,
+        "imap_hosts": ["imappro.zoho.com", "imap.zoho.com"],
+        "imap_port": 993,
+        "daily_safe_limit": 150,
+        "pros": "Dedicated business email routing, very clean IP pools.",
+        "cons": "Requires an Application-Specific Password if 2FA is active on Zoho.",
+        "auth_notes": "Generate an Application-Specific Password in Zoho My Account -> Security."
+    },
+    "namecheap_private": {
+        "id": "namecheap_private",
+        "name": "Namecheap PrivateEmail",
+        "description": "PrivateEmail hosted through Namecheap",
+        "smtp_hosts": ["mail.privateemail.com"],
+        "smtp_ports": [465, 587],
+        "default_smtp_port": 465,
+        "use_ssl": True,
+        "imap_hosts": ["mail.privateemail.com"],
+        "imap_port": 993,
+        "daily_safe_limit": 150,
+        "pros": "Dedicated business email server with flexible limits.",
+        "cons": "Requires domain DNS records pointed to Namecheap.",
+        "auth_notes": "Use your full email and webmail mailbox password."
+    },
+    "cpanel_webmail": {
+        "id": "cpanel_webmail",
+        "name": "Webmail / cPanel / Hostinger / Bluehost",
+        "description": "Standard hosting cPanel / Plesk webmail (mail.<yourdomain>)",
+        "smtp_hosts": [],  # dynamically inferred from domain
+        "smtp_ports": [465, 587],
+        "default_smtp_port": 465,
+        "use_ssl": True,
+        "imap_hosts": [],  # dynamically inferred from domain
+        "imap_port": 993,
+        "daily_safe_limit": 150,
+        "pros": "Direct control on your own hosting server, no third-party subscription needed.",
+        "cons": "Shared hosting IP addresses might have lower sender reputation.",
+        "auth_notes": "Uses mail.<yourdomain> on port 465 SSL with your standard webmail credentials."
+    },
+    "custom": {
+        "id": "custom",
+        "name": "Custom SMTP & IMAP Server",
+        "description": "Manual entry of SMTP host, port, SSL/TLS, and IMAP settings",
+        "smtp_hosts": [],
+        "smtp_ports": [465],
+        "default_smtp_port": 465,
+        "use_ssl": True,
+        "imap_hosts": [],
+        "imap_port": 993,
+        "daily_safe_limit": 200,
+        "pros": "Universal compatibility with any mail server, SendGrid, Mailgun, Amazon SES, or private relay.",
+        "cons": "Requires manually entering hostname, port, and security protocol.",
+        "auth_notes": "Specify any custom corporate or relay server."
+    }
+}
+
+# Legacy fallback lists for backwards compatibility
+SMTP_SERVERS = MAIL_PROVIDERS["godaddy_titan"]["smtp_hosts"]
+DEFAULT_SMTP_PORT = 465
+IMAP_SERVERS = MAIL_PROVIDERS["godaddy_titan"]["imap_hosts"]
+DEFAULT_IMAP_PORT = 993
+
+# Pacing profiles (Engineered for velocity while preserving sender reputation)
+PACING_PROFILES = {
+    "safe": {
+        "name": "Safe (Conservative)",
+        "min_delay": 30.0,
+        "max_delay": 50.0,
+        "pause_every": 15,
+        "pause_duration": 60,
+        "pros": "Maximum domain reputation protection; near-zero chance of spam flagging; ideal for cold domains or new mailboxes.",
+        "cons": "Slower throughput (~45-60 emails/hour).",
+        "description": "Safe: 30-50s jitter, 60s pause every 15 sends (Highest Safety)"
+    },
+    "balanced": {
+        "name": "Balanced (Recommended)",
+        "min_delay": 18.0,
+        "max_delay": 28.0,
+        "pause_every": 20,
+        "pause_duration": 45,
+        "pros": "Natural human-like Gaussian cadence; optimal balance of speed (~90-110 emails/hr) and deliverability.",
+        "cons": "Takes ~1 hour for 100 leads.",
+        "description": "Balanced: 18-28s jitter, 45s pause every 20 sends (Recommended Default)"
+    },
+    "fast": {
+        "name": "Fast (High Velocity)",
+        "min_delay": 12.0,
+        "max_delay": 18.0,
+        "pause_every": 25,
+        "pause_duration": 30,
+        "pros": "High throughput (~160-200 emails/hr) for quicker campaign turnaround.",
+        "cons": "Elevated sending frequency; requires warmed domain with verified SPF/DKIM.",
+        "description": "Fast: 12-18s jitter, 30s pause every 25 sends (High Velocity)"
+    },
+    "turbo": {
+        "name": "Turbo (Blazing Fast)",
+        "min_delay": 6.0,
+        "max_delay": 12.0,
+        "pause_every": 30,
+        "pause_duration": 20,
+        "pros": "Blazing fast throughput (~300+ emails/hour).",
+        "cons": "Aggressive; high risk of triggering provider rate limiting (Error 421/450) or spam scoring on fresh mailboxes.",
+        "description": "Turbo: 6-12s jitter, 20s pause every 30 sends (Blazing Fast)"
+    }
+}
+
+DAILY_SAFE_LIMIT = 150  # Recommended daily threshold for young outreach domains
+
+# Pre-compiled regular expressions
+EMAIL_REGEX = re.compile(r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$")
+PLACEHOLDER_REGEX = re.compile(r"(\[Insert|\[Name\]|\[Company\]|\[Lead\]|\{\{.*?\}\}|<placeholder>|\[.*?\])", re.IGNORECASE)
+RE_BOUNCE_FAIL_BLOCK = re.compile(r"Delivery to the following recipients failed permanently:\s*(?:\*\s*)?([a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)", re.IGNORECASE)
+RE_BOUNCE_FINAL_RECIP = re.compile(r"Final-Recipient:\s*(?:rfc822;\s*)?([a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)", re.IGNORECASE)
+RE_BOUNCE_TO_TRANSCRIPT = re.compile(r'To:\s*"([a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)"', re.IGNORECASE)
+RE_BOUNCE_BULLETS = re.compile(r"^\s*[\*\-]\s*([a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)", re.MULTILINE)
+RE_BOUNCE_SUBJ = re.compile(r'Subject:\s*"?([^\n\r"]+)"?', re.IGNORECASE)
+RE_BOUNCE_REASON = re.compile(r'Reason:\s*(.*?)(?=\n\s*(?:Subject:|To:|Sending MTA)|\Z)', re.DOTALL | re.IGNORECASE)
+RE_BOUNCE_DIAG = re.compile(r'Diagnostic-Code:\s*(.+)', re.IGNORECASE)
+
+class MacSleepSentinel:
+    """Keeps macOS awake indefinitely on battery or plugged in using native caffeinate."""
+
+    def __init__(self):
+        self.process = None
+
+    def engage(self):
+        if sys.platform == "darwin" and shutil.which("caffeinate"):
+            try:
+                pid = str(os.getpid())
+                self.process = subprocess.Popen(
+                    ["caffeinate", "-dims", "-w", pid],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL
+                )
+                print("[*] macOS Anti-Sleep Sentinel: ACTIVE (System will stay awake)")
+            except Exception as e:
+                print(f"[!] Warning: Could not engage macOS caffeinate: {e}")
+
+    def release(self):
+        if self.process:
+            try:
+                self.process.terminate()
+            except Exception:
+                pass
+            self.process = None
+
+
+class HiddenStateManager:
+    """Ultra-fast, crash-proof state manager with in-memory O(1) sets and append-only journaling."""
+
+    def __init__(self, base_dir=None):
+        self.base_dir = base_dir or os.getcwd()
+        self.state_dir = os.path.join(self.base_dir, STATE_DIR_NAME)
+        os.makedirs(self.state_dir, exist_ok=True)
+
+        self.processed_files_path = os.path.join(self.state_dir, PROCESSED_FILES_RECORD)
+        self.sent_recipients_path = os.path.join(self.state_dir, SENT_RECIPIENTS_RECORD)
+        self.failed_recipients_path = os.path.join(self.state_dir, FAILED_RECIPIENTS_RECORD)
+        self.suppression_list_path = os.path.join(self.state_dir, SUPPRESSION_LIST_RECORD)
+        self.checkpoints_path = os.path.join(self.state_dir, CHECKPOINTS_RECORD)
+        self.journal_path = os.path.join(self.state_dir, JOURNAL_LOG_RECORD)
+        self.log_path = os.path.join(self.state_dir, EXECUTION_LOG_FILE)
+        self.unsuccessful_csv_path = os.path.join(self.base_dir, UNSUCCESSFUL_CSV_NAME)
+
+        self.processed_files = self._load_json(self.processed_files_path)
+        self.sent_recipients = self._load_json(self.sent_recipients_path)
+        self.failed_recipients = self._load_json(self.failed_recipients_path)
+        self.suppression_list = self._load_json(self.suppression_list_path)
+        self.checkpoints = self._load_json(self.checkpoints_path)
+
+        # In-memory high-speed O(1) lookup sets
+        self.sent_recipients_set = set(self.sent_recipients.keys())
+        self.suppression_exact_set = set()
+        self.suppression_domain_set = set()
+
+        self._replay_journal_if_needed()
+        self._migrate_legacy_history()
+        self._sync_and_import_suppressions()
+        self._rebuild_suppression_sets()
+
+    def _load_json(self, path):
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    return data if isinstance(data, dict) else {}
+            except Exception:
+                return {}
+        return {}
+
+    def _atomic_save_json(self, path, data):
+        """Atomically saves data to disk via temp file."""
+        temp_path = f"{path}.tmp.{os.getpid()}"
+        try:
+            with open(temp_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+                f.flush()
+            os.replace(temp_path, path)
+        except Exception as e:
+            self.log(f"ERROR: Failed atomic save to {path}: {e}")
+            if os.path.exists(temp_path):
+                try:
+                    os.remove(temp_path)
+                except Exception:
+                    pass
+
+    def _replay_journal_if_needed(self):
+        """Replays any uncommitted records from journal.jsonl into sent_recipients."""
+        if os.path.exists(self.journal_path) and os.path.getsize(self.journal_path) > 0:
+            replayed = 0
+            try:
+                with open(self.journal_path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            entry = json.loads(line)
+                            email_clean = (entry.get("email") or "").strip().lower()
+                            if email_clean and email_clean not in self.sent_recipients:
+                                self.sent_recipients[email_clean] = {
+                                    "timestamp": entry.get("timestamp", time.strftime("%Y-%m-%d %H:%M:%S")),
+                                    "subject": entry.get("subject", ""),
+                                    "file_hash": entry.get("file_hash", ""),
+                                    "source_file": entry.get("source_file", "")
+                                }
+                                self.sent_recipients_set.add(email_clean)
+                                replayed += 1
+                        except Exception:
+                            continue
+                if replayed > 0:
+                    self._atomic_save_json(self.sent_recipients_path, self.sent_recipients)
+                    self.log(f"JOURNAL_REPLAY: Replayed {replayed} uncommitted dispatch(es) from journal.")
+            except Exception as e:
+                self.log(f"Warning: Journal replay error: {e}")
+
+    def _append_journal(self, entry_dict):
+        """Ultra-fast append-only transaction entry (<0.1ms)."""
+        try:
+            with open(self.journal_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(entry_dict, ensure_ascii=False) + "\n")
+                f.flush()
+        except Exception as e:
+            self.log(f"Warning: Journal append failed: {e}")
+
+    def _rebuild_suppression_sets(self):
+        """Constructs blazing-fast O(1) exact and domain lookup sets in memory."""
+        self.suppression_exact_set.clear()
+        self.suppression_domain_set.clear()
+        for k in self.suppression_list.keys():
+            item = k.strip().lower()
+            if item.startswith("@"):
+                self.suppression_domain_set.add(item[1:])
+            elif "@" not in item:
+                self.suppression_domain_set.add(item)
+            else:
+                self.suppression_exact_set.add(item)
+
+    def _migrate_legacy_history(self):
+        legacy_file = os.path.join(self.base_dir, "sent_history.json")
+        if os.path.exists(legacy_file) and not self.sent_recipients:
+            try:
+                with open(legacy_file, "r", encoding="utf-8") as f:
+                    legacy_data = json.load(f)
+                if isinstance(legacy_data, dict):
+                    self.sent_recipients.update(legacy_data)
+                    self.sent_recipients_set.update(legacy_data.keys())
+                    self._atomic_save_json(self.sent_recipients_path, self.sent_recipients)
+                    self.log(f"Migrated {len(legacy_data)} records from legacy sent_history.json")
+            except Exception as e:
+                self.log(f"Warning: Legacy migration failed: {e}")
+
+    def _sync_and_import_suppressions(self):
+        """Syncs suppressions from unsuccessful.csv, failed_recipients.json, and manual files."""
+        updated = False
+
+        # 1. Sync from unsuccessful.csv
+        if os.path.exists(self.unsuccessful_csv_path) and os.path.getsize(self.unsuccessful_csv_path) > 0:
+            try:
+                with open(self.unsuccessful_csv_path, "r", encoding="utf-8") as f:
+                    reader = csv.DictReader(f)
+                    for row in reader:
+                        addr = (row.get("failed_recipient") or "").strip().lower()
+                        if addr and addr not in self.suppression_list:
+                            self.suppression_list[addr] = {
+                                "suppressed_at": row.get("bounce_date") or time.strftime("%Y-%m-%d %H:%M:%S"),
+                                "reason": row.get("reason") or "Permanent delivery failure",
+                                "source": row.get("source_file") or "unsuccessful.csv"
+                            }
+                            updated = True
+            except Exception as e:
+                self.log(f"Warning: Failed reading unsuccessful.csv during suppression sync: {e}")
+
+        # 2. Sync from failed_recipients.json
+        for addr, meta in self.failed_recipients.items():
+            addr_clean = addr.strip().lower()
+            if addr_clean and addr_clean not in self.suppression_list:
+                self.suppression_list[addr_clean] = {
+                    "suppressed_at": meta.get("timestamp") or time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "reason": meta.get("error") or "Permanent failure logged",
+                    "source": meta.get("source_file") or "failed_recipients.json"
+                }
+                updated = True
+
+        # 3. Check for manual suppression text/csv files
+        manual_files = ["suppression_list.txt", "suppression.txt", "suppression.csv"]
+        for mf in manual_files:
+            mpath = os.path.join(self.base_dir, mf)
+            if os.path.exists(mpath):
+                try:
+                    with open(mpath, "r", encoding="utf-8") as f:
+                        for line in f:
+                            entry = line.strip().lower()
+                            if entry and not entry.startswith("#") and entry not in self.suppression_list:
+                                self.suppression_list[entry] = {
+                                    "suppressed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                                    "reason": "Manual user suppression",
+                                    "source": mf
+                                }
+                                updated = True
+                except Exception as e:
+                    self.log(f"Warning: Could not read manual suppression file {mf}: {e}")
+
+        if updated:
+            self._atomic_save_json(self.suppression_list_path, self.suppression_list)
+            self._rebuild_suppression_sets()
+            self.log(f"SUPPRESSION_SYNC: Active suppression list now holds {len(self.suppression_list)} entries.")
+
+    def log(self, message):
+        timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        entry = f"[{timestamp}] {message}\n"
+        try:
+            with open(self.log_path, "a", encoding="utf-8") as f:
+                f.write(entry)
+                f.flush()
+        except Exception:
+            pass
+
+    @staticmethod
+    def calculate_file_hash(file_path):
+        hasher = hashlib.sha256()
+        with open(file_path, "rb") as f:
+            while chunk := f.read(131072):  # 128KB chunks for speed
+                hasher.update(chunk)
+        return hasher.hexdigest()
+
+    def is_file_completed(self, file_hash):
+        return file_hash in self.processed_files and self.processed_files[file_hash].get("status") == "completed"
+
+    def mark_file_status(self, file_hash, filename, total_records, status="completed"):
+        self.processed_files[file_hash] = {
+            "original_name": os.path.basename(filename),
+            "processed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "total_records": total_records,
+            "status": status
+        }
+        self._atomic_save_json(self.processed_files_path, self.processed_files)
+        self.log(f"FILE_STATUS: {filename} marked as {status} (Hash: {file_hash[:12]}...)")
+
+    def update_checkpoint(self, file_hash, filename, current_idx, total_records, status="in_progress"):
+        self.checkpoints[file_hash] = {
+            "filename": os.path.basename(filename),
+            "last_processed_index": current_idx,
+            "total_records": total_records,
+            "last_updated": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "status": status
+        }
+        self._atomic_save_json(self.checkpoints_path, self.checkpoints)
+
+    def is_recipient_sent(self, email_addr):
+        """Blazing-fast O(1) in-memory check."""
+        return email_addr.strip().lower() in self.sent_recipients_set
+
+    def is_recipient_suppressed(self, email_addr):
+        """Blazing-fast O(1) in-memory check for exact email or domain suppression."""
+        clean = email_addr.strip().lower()
+        if clean in self.suppression_exact_set:
+            return True
+        if "@" in clean:
+            domain = clean.split("@")[-1]
+            if domain in self.suppression_domain_set:
+                return True
+        return False
+
+    def suppress_recipient(self, email_addr, reason="Permanent bounce", source_file="auto"):
+        """Adds recipient to persistent suppression list and in-memory set immediately."""
+        clean = email_addr.strip().lower()
+        self.suppression_list[clean] = {
+            "suppressed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "reason": reason,
+            "source": os.path.basename(source_file)
+        }
+        if clean.startswith("@"):
+            self.suppression_domain_set.add(clean[1:])
+        elif "@" not in clean:
+            self.suppression_domain_set.add(clean)
+        else:
+            self.suppression_exact_set.add(clean)
+
+        self._atomic_save_json(self.suppression_list_path, self.suppression_list)
+        self.log(f"SUPPRESSION_ADD: {clean} permanently suppressed ({reason})")
+
+    def record_success_fast(self, email_addr, subject, file_hash, filename, current_idx, total_records):
+        """Fast dispatch logger: Instant in-memory update + append-only journal (<0.1ms)."""
+        clean = email_addr.strip().lower()
+        now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+        entry = {
+            "email": clean,
+            "timestamp": now_str,
+            "subject": subject,
+            "file_hash": file_hash,
+            "source_file": os.path.basename(filename),
+            "idx": current_idx,
+            "total": total_records
+        }
+        self.sent_recipients[clean] = {
+            "timestamp": now_str,
+            "subject": subject,
+            "file_hash": file_hash,
+            "source_file": os.path.basename(filename)
+        }
+        self.sent_recipients_set.add(clean)
+        self._append_journal(entry)
+        self.log(f"DISPATCH_SUCCESS: {clean} | Subject: {subject[:40]}")
+
+    def flush_snapshots(self, file_hash, filename, current_idx, total_records, status="in_progress"):
+        """Flushes consolidated JSON snapshots to disk periodically or at batch boundaries."""
+        self._atomic_save_json(self.sent_recipients_path, self.sent_recipients)
+        self.update_checkpoint(file_hash, filename, current_idx, total_records, status)
+
+    def record_failure(self, email_addr, error, filename):
+        clean = email_addr.strip().lower()
+        self.failed_recipients[clean] = {
+            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "error": str(error),
+            "source_file": os.path.basename(filename)
+        }
+        self._atomic_save_json(self.failed_recipients_path, self.failed_recipients)
+        self.log(f"DISPATCH_FAILURE: {clean} | Error: {error}")
+
+    def record_bounces_to_unsuccessful_csv(self, bounces, current_source_file=""):
+        """Appends bounced leads to unsuccessful.csv and suppresses them permanently."""
+        if not bounces:
+            return 0
+
+        existing_bounces = set()
+        file_exists = os.path.exists(self.unsuccessful_csv_path) and os.path.getsize(self.unsuccessful_csv_path) > 0
+
+        if file_exists:
+            try:
+                with open(self.unsuccessful_csv_path, "r", encoding="utf-8") as f:
+                    reader = csv.DictReader(f)
+                    for row in reader:
+                        addr = (row.get("failed_recipient") or "").strip().lower()
+                        if addr:
+                            existing_bounces.add(addr)
+            except Exception:
+                pass
+
+        new_entries = []
+        for b in bounces:
+            for recipient in b["failed_recipients"]:
+                r_clean = recipient.strip().lower()
+                if r_clean and r_clean not in existing_bounces:
+                    existing_bounces.add(r_clean)
+                    reason = b.get("reason", "Permanent delivery failure")
+                    source = current_source_file or b.get("source_file", "unknown")
+                    bounce_date = b.get("date", time.strftime("%Y-%m-%d %H:%M:%S"))
+
+                    new_entries.append({
+                        "failed_recipient": r_clean,
+                        "subject": b.get("subject", "Unknown"),
+                        "reason": reason,
+                        "bounce_date": bounce_date,
+                        "source_file": source
+                    })
+
+                    # Permanently suppress
+                    self.suppress_recipient(r_clean, reason, source)
+
+                    # Also log in hidden failed_recipients
+                    self.failed_recipients[r_clean] = {
+                        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                        "error": reason,
+                        "source_file": source
+                    }
+
+        if new_entries:
+            mode = "a" if file_exists else "w"
+            fieldnames = ["failed_recipient", "subject", "reason", "bounce_date", "source_file"]
+            with open(self.unsuccessful_csv_path, mode, newline="", encoding="utf-8") as f:
+                writer = csv.DictWriter(f, fieldnames=fieldnames)
+                if not file_exists:
+                    writer.writeheader()
+                for entry in new_entries:
+                    writer.writerow(entry)
+
+            self._atomic_save_json(self.failed_recipients_path, self.failed_recipients)
+            self.log(f"BOUNCE_HARVEST: Logged {len(new_entries)} bounced lead(s) into {UNSUCCESSFUL_CSV_NAME} & suppression list.")
+
+        return len(new_entries)
+
+    def get_sends_today_count(self):
+        today_str = time.strftime("%Y-%m-%d")
+        return sum(1 for rec in self.sent_recipients.values() if rec.get("timestamp", "").startswith(today_str))
+
+
+class SeedDataLoader:
+    """High-speed parser for CSV, JSON, or TXT lead files into normalized message payloads."""
+
+    @staticmethod
+    def load(file_path):
+        if not os.path.exists(file_path):
+            raise FileNotFoundError(f"File not found: {file_path}")
+
+        ext = os.path.splitext(file_path)[1].lower()
+        if ext in [".csv", ".tsv"]:
+            return SeedDataLoader._load_csv(file_path)
+        elif ext == ".json":
+            return SeedDataLoader._load_json(file_path)
+        elif ext in [".txt", ".md"]:
+            return SeedDataLoader._load_txt(file_path)
+        else:
+            return SeedDataLoader._load_csv(file_path)
+
+    @staticmethod
+    def _load_csv(file_path):
+        messages = []
+        with open(file_path, "r", encoding="utf-8-sig") as f:
+            reader = csv.DictReader(f)
+            fieldnames = [fn.lower().strip() for fn in (reader.fieldnames or [])]
+
+            to_key = next((fn for fn in (reader.fieldnames or []) if fn.lower().strip() in ["to", "email", "recipient"]), None)
+            subj_key = next((fn for fn in (reader.fieldnames or []) if fn.lower().strip() in ["subject", "title"]), None)
+            body_key = next((fn for fn in (reader.fieldnames or []) if fn.lower().strip() in ["body", "message", "content"]), None)
+
+            if not to_key or not subj_key or not body_key:
+                raise ValueError(f"Missing mandatory columns: 'to', 'subject', 'body'. Found: {reader.fieldnames}")
+
+            for idx, row in enumerate(reader, start=1):
+                to_val = (row.get(to_key) or "").strip()
+                subj_val = (row.get(subj_key) or "").strip()
+                body_val = (row.get(body_key) or "").strip()
+                if to_val and subj_val and body_val:
+                    messages.append({"to": to_val, "subject": subj_val, "body": body_val, "row_idx": idx})
+        return messages
+
+    @staticmethod
+    def _load_json(file_path):
+        with open(file_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, list):
+            raise ValueError("JSON must contain an array of objects.")
+        messages = []
+        for idx, item in enumerate(data, start=1):
+            if not isinstance(item, dict):
+                continue
+            to_val = (item.get("to") or item.get("email") or item.get("recipient") or "").strip()
+            subj_val = (item.get("subject") or "").strip()
+            body_val = (item.get("body") or "").strip()
+            if to_val and subj_val and body_val:
+                messages.append({"to": to_val, "subject": subj_val, "body": body_val, "row_idx": idx})
+        return messages
+
+    @staticmethod
+    def _load_txt(file_path):
+        with open(file_path, "r", encoding="utf-8") as f:
+            content = f.read()
+        blocks = re.split(r"\n={10,}\n", content)
+        messages = []
+        for idx, block in enumerate(blocks, start=1):
+            if not block.strip():
+                continue
+            to_match = re.search(r"^TO:\s*(.+)$", block, re.MULTILINE | re.IGNORECASE)
+            subj_match = re.search(r"^SUBJECT:\s*(.+)$", block, re.MULTILINE | re.IGNORECASE)
+            body_match = re.search(r"BODY:\s*\n(.*)", block, re.DOTALL | re.IGNORECASE)
+            if to_match and subj_match and body_match:
+                messages.append({
+                    "to": to_match.group(1).strip(),
+                    "subject": subj_match.group(1).strip(),
+                    "body": body_match.group(1).strip(),
+                    "row_idx": idx
+                })
+        return messages
+
+
+class PreflightAuditor:
+    """Instant in-memory pre-flight auditor with sub-millisecond O(1) set checks."""
+
+    @staticmethod
+    def audit_file(file_path, state_manager):
+        file_hash = state_manager.calculate_file_hash(file_path)
+        is_completed = state_manager.is_file_completed(file_hash)
+
+        try:
+            records = SeedDataLoader.load(file_path)
+        except Exception as e:
+            return {
+                "file_path": file_path,
+                "filename": os.path.basename(file_path),
+                "file_hash": file_hash,
+                "error": str(e),
+                "is_completed": is_completed,
+                "total": 0,
+                "ready": 0,
+                "duplicates": 0,
+                "suppressed": 0,
+                "syntax_invalid": 0,
+                "placeholder_warnings": 0,
+                "records": [],
+                "ready_records": []
+            }
+
+        ready = []
+        duplicates = []
+        suppressed = []
+        syntax_invalid = []
+        placeholder_warnings = []
+
+        for r in records:
+            email_addr = r["to"].strip().lower()
+            if not EMAIL_REGEX.match(email_addr):
+                syntax_invalid.append(r)
+                continue
+            # Blazing O(1) suppression check
+            if state_manager.is_recipient_suppressed(email_addr):
+                suppressed.append(r)
+                continue
+            # Blazing O(1) duplicate check
+            if state_manager.is_recipient_sent(email_addr):
+                duplicates.append(r)
+                continue
+            if PLACEHOLDER_REGEX.search(r["subject"]) or PLACEHOLDER_REGEX.search(r["body"]):
+                placeholder_warnings.append(r)
+
+            ready.append(r)
+
+        return {
+            "file_path": file_path,
+            "filename": os.path.basename(file_path),
+            "file_hash": file_hash,
+            "is_completed": is_completed,
+            "total": len(records),
+            "ready": len(ready),
+            "duplicates": len(duplicates),
+            "suppressed": len(suppressed),
+            "syntax_invalid": len(syntax_invalid),
+            "placeholder_warnings": len(placeholder_warnings),
+            "records": records,
+            "ready_records": ready
+        }
+
+
+
+
+class UniversalInboxAuditor:
+    """Universal IMAP client with batched fetch and purge for delivery failure notifications across any provider."""
+
+    def __init__(self, username, password, provider_key="godaddy_titan", custom_host=None, custom_port=993):
+        self.username = username
+        self.password = password
+        self.provider_key = provider_key
+        self.provider = MAIL_PROVIDERS.get(provider_key, MAIL_PROVIDERS["godaddy_titan"])
+        self.custom_host = custom_host
+        self.custom_port = custom_port
+        self.active_server = None
+        self.imap_conn = None
+
+    def connect(self):
+        domain = self.username.split("@")[-1] if "@" in self.username else ""
+        candidate_hosts = []
+
+        if self.custom_host:
+            candidate_hosts.append(self.custom_host)
+        else:
+            candidate_hosts.extend(self.provider.get("imap_hosts", []))
+            if not candidate_hosts and domain:
+                candidate_hosts.extend([f"mail.{domain}", f"imap.{domain}"])
+
+        port = self.custom_port if self.custom_host else self.provider.get("imap_port", 993)
+
+        for host in candidate_hosts:
+            try:
+                conn = imaplib.IMAP4_SSL(host, port, timeout=FAST_SOCKET_TIMEOUT)
+                conn.login(self.username, self.password)
+                self.active_server = f"{host}:{port} (SSL)"
+                self.imap_conn = conn
+                return True
+            except Exception:
+                continue
+        return False
+
+    def close(self):
+        if self.imap_conn:
+            try:
+                self.imap_conn.close()
+            except Exception:
+                pass
+            try:
+                self.imap_conn.logout()
+            except Exception:
+                pass
+            self.imap_conn = None
+
+    def audit_and_purge_bounces(self, source_file_name=""):
+        """Scans Inbox for bounce messages, extracts failed leads in batched requests, and purges them."""
+        if not self.imap_conn:
+            if not self.connect():
+                return [], "IMAP connection could not be established."
+
+        bounces = []
+
+        try:
+            status, _ = self.imap_conn.select("INBOX")
+            if status != "OK":
+                return [], "Could not open INBOX folder."
+
+            # Optimized search criteria queries for RFC delivery status notifications & postmasters
+            search_queries = [
+                '(OR FROM "mailer-daemon" (OR FROM "postmaster" SUBJECT "Delivery Status"))',
+                '(OR SUBJECT "Undelivered Mail" SUBJECT "failure notice")',
+                '(OR SUBJECT "Delivery Failure" SUBJECT "Returned mail")'
+            ]
+
+            target_msg_ids = set()
+            for query in search_queries:
+                try:
+                    res, data = self.imap_conn.search(None, query)
+                    if res == "OK" and data and data[0]:
+                        target_msg_ids.update(data[0].split())
+                except Exception:
+                    continue
+
+            if not target_msg_ids:
+                return [], None
+
+            # BATCHED FETCH: Fetch all bounce messages in one network roundtrip
+            msg_id_sequence = b",".join(sorted(target_msg_ids))
+            res, fetch_data = self.imap_conn.fetch(msg_id_sequence, "(RFC822)")
+            if res != "OK":
+                return [], "Failed batched fetch of candidate bounce notifications."
+
+            purge_msg_ids = set()
+
+            for item in fetch_data:
+                if not isinstance(item, tuple) or len(item) < 2:
+                    continue
+
+                raw_email = item[1]
+                msg = email.message_from_bytes(raw_email)
+
+                sender = msg.get("From", "").lower()
+                subj = msg.get("Subject", "")
+                date_str = msg.get("Date", "")
+
+                body_text = ""
+                if msg.is_multipart():
+                    for part in msg.walk():
+                        ctype = part.get_content_type()
+                        cdispo = str(part.get("Content-Disposition"))
+                        if ctype in ["text/plain", "message/delivery-status", "text/rfc822-headers"] and "attachment" not in cdispo:
+                            try:
+                                payload = part.get_payload(decode=True)
+                                if payload:
+                                    body_text += "\n" + payload.decode(errors="ignore")
+                            except Exception:
+                                pass
+                else:
+                    try:
+                        payload = msg.get_payload(decode=True)
+                        if payload:
+                            body_text = payload.decode(errors="ignore")
+                    except Exception:
+                        pass
+
+                failed_emails = set()
+                m_fail = RE_BOUNCE_FAIL_BLOCK.search(body_text)
+                if m_fail:
+                    failed_emails.add(m_fail.group(1).lower().strip())
+
+                for bullet_match in RE_BOUNCE_BULLETS.finditer(body_text):
+                    cand = bullet_match.group(1).lower().strip()
+                    if "@" in cand and not cand.endswith(".secureserver.net") and not cand.endswith(".titan.email"):
+                        failed_emails.add(cand)
+
+                m_final = RE_BOUNCE_FINAL_RECIP.search(body_text)
+                if m_final:
+                    cand = m_final.group(1).lower().strip()
+                    if "@" in cand:
+                        failed_emails.add(cand)
+
+                m_transcript = RE_BOUNCE_TO_TRANSCRIPT.search(body_text)
+                if m_transcript:
+                    failed_emails.add(m_transcript.group(1).lower().strip())
+
+                m_reason = RE_BOUNCE_REASON.search(body_text)
+                reason_clean = m_reason.group(1).strip().replace("\n", " ") if m_reason else "Delivery status notification: failure"
+                m_diag = RE_BOUNCE_DIAG.search(body_text)
+                if m_diag:
+                    reason_clean += " | " + m_diag.group(1).strip()
+
+                m_orig_subj = RE_BOUNCE_SUBJ.search(body_text)
+                orig_subj = m_orig_subj.group(1).strip() if m_orig_subj else subj
+
+                for bad_email in failed_emails:
+                    if bad_email and "@" in bad_email and bad_email != self.username.lower():
+                        bounces.append({
+                            "email": bad_email,
+                            "reason": reason_clean[:220],
+                            "orig_subject": orig_subj[:100],
+                            "date": date_str,
+                            "source_file": source_file_name
+                        })
+                        purge_msg_ids.add(item[0].split()[0] if isinstance(item[0], bytes) else b"")
+
+            # BATCHED PURGE: Mark and expunge bounce messages
+            if purge_msg_ids:
+                clean_ids = [mid for mid in purge_msg_ids if mid]
+                if clean_ids:
+                    del_sequence = b",".join(clean_ids)
+                    try:
+                        self.imap_conn.store(del_sequence, "+FLAGS", "\\Deleted")
+                        self.imap_conn.expunge()
+                    except Exception:
+                        pass
+
+            return bounces, None
+
+        except Exception as e:
+            return [], f"IMAP Audit Exception: {str(e)}"
+
+
+class UniversalOutreachDispatcher:
+    """Universal multi-provider SMTP transport with connection reuse, NOOP keep-alive, and auto-fallback."""
+
+    def __init__(self, username, password, provider_key="godaddy_titan", sender_name="Abhilash Kundu", sender_title="COO, ASABCore", custom_host=None, custom_port=465, custom_use_ssl=True):
+        self.username = username
+        self.password = password
+        self.provider_key = provider_key
+        self.provider = MAIL_PROVIDERS.get(provider_key, MAIL_PROVIDERS["godaddy_titan"])
+        self.sender_name = sender_name
+        self.sender_title = sender_title
+        self.custom_host = custom_host
+        self.custom_port = custom_port
+        self.custom_use_ssl = custom_use_ssl
+        self.active_server = None
+        self.connection = None
+        self.domain = self.username.split("@")[-1] if "@" in self.username else "asabsoftsol.com"
+
+        self.footer = (
+            "\n\n---\n"
+            f"{self.sender_name} | {self.sender_title}\n"
+            "ASABCore Software Solutions\n"
+            "PS: If you prefer not to receive updates on ASABCore's 3D safety simulation platform, "
+            "simply reply with 'unsubscribe' and I will remove you immediately."
+        )
+
+    def is_alive(self):
+        if not self.connection:
+            return False
+        try:
+            status = self.connection.noop()[0]
+            return status == 250
+        except Exception:
+            return False
+
+    def connect(self):
+        domain = self.domain
+        candidate_hosts = []
+
+        if self.custom_host:
+            candidate_hosts.append(self.custom_host)
+        else:
+            candidate_hosts.extend(self.provider.get("smtp_hosts", []))
+            if not candidate_hosts and domain:
+                candidate_hosts.extend([f"mail.{domain}", f"smtp.{domain}"])
+
+        use_ssl = self.custom_use_ssl if self.custom_host else self.provider.get("use_ssl", True)
+        preferred_port = self.custom_port if self.custom_host else self.provider.get("default_smtp_port", 465)
+
+        for host in candidate_hosts:
+            if use_ssl:
+                # 1. Try SSL port 465
+                try:
+                    server_conn = smtplib.SMTP_SSL(host, preferred_port, timeout=FAST_SOCKET_TIMEOUT)
+                    server_conn.login(self.username, self.password)
+                    self.active_server = f"{host}:{preferred_port} (SSL)"
+                    self.connection = server_conn
+                    return True
+                except Exception:
+                    pass
+                # Fallback to port 587 STARTTLS
+                try:
+                    server_conn = smtplib.SMTP(host, 587, timeout=FAST_SOCKET_TIMEOUT)
+                    server_conn.starttls()
+                    server_conn.login(self.username, self.password)
+                    self.active_server = f"{host}:587 (TLS)"
+                    self.connection = server_conn
+                    return True
+                except Exception:
+                    pass
+            else:
+                # 1. Try STARTTLS port 587 (e.g. Office 365)
+                try:
+                    server_conn = smtplib.SMTP(host, preferred_port, timeout=FAST_SOCKET_TIMEOUT)
+                    server_conn.starttls()
+                    server_conn.login(self.username, self.password)
+                    self.active_server = f"{host}:{preferred_port} (TLS)"
+                    self.connection = server_conn
+                    return True
+                except Exception:
+                    pass
+                # Fallback to SSL port 465
+                try:
+                    server_conn = smtplib.SMTP_SSL(host, 465, timeout=FAST_SOCKET_TIMEOUT)
+                    server_conn.login(self.username, self.password)
+                    self.active_server = f"{host}:465 (SSL)"
+                    self.connection = server_conn
+                    return True
+                except Exception:
+                    pass
+
+        return False
+
+    def close(self):
+        if self.connection:
+            try:
+                self.connection.quit()
+            except Exception:
+                pass
+            self.connection = None
+
+    def dispatch_email(self, recipient, subject, body):
+        if not self.is_alive():
+            self.close()
+            if not self.connect():
+                raise ConnectionError("SMTP reconnection failed. Network error or session expired.")
+
+        msg = MIMEMultipart("alternative")
+        msg["From"] = f"{self.sender_name} <{self.username}>"
+        msg["To"] = recipient
+        msg["Subject"] = subject
+        msg["Date"] = formatdate(localtime=True)
+        msg["Message-ID"] = make_msgid(domain=self.domain)
+
+        full_body = body.rstrip() + self.footer
+        part = MIMEText(full_body, "plain", "utf-8")
+        msg.attach(part)
+
+        try:
+            self.connection.sendmail(self.username, [recipient], msg.as_string())
+            return True, None
+        except smtplib.SMTPException as e:
+            return False, f"SMTP Exception: {str(e)}"
+        except Exception as e:
+            return False, f"Unexpected Dispatch Error: {str(e)}"
+
+
+# Backwards compatibility aliases
+TitanInboxAuditor = UniversalInboxAuditor
+TitanOutreachDispatcher = UniversalOutreachDispatcher
+
+
+class EmailHealthAuditor:
+    """DNS & reputation auditor checking SPF, DMARC, MX, bounce rates, and auto-recommending settings."""
+
+    @staticmethod
+    def audit_domain(email_address, provider_key="godaddy_titan", state=None):
+        domain = email_address.split("@")[-1].strip().lower() if "@" in email_address else "asabsoftsol.com"
+
+        results = {
+            "domain": domain,
+            "spf_found": False,
+            "spf_record": None,
+            "dmarc_found": False,
+            "dmarc_record": None,
+            "dmarc_policy": None,
+            "mx_found": False,
+            "mx_records": [],
+            "bounce_rate": 0.0,
+            "total_sent": 0,
+            "total_bounced": 0,
+            "score": 0,
+            "grade": "F",
+            "recommended_speed": "safe",
+            "recommended_batch_size": 50,
+            "reason": "",
+            "fixes": []
+        }
+
+        # 1. Check SPF via nslookup
+        try:
+            p = subprocess.run(["nslookup", "-type=TXT", domain], capture_output=True, text=True, timeout=5)
+            out = p.stdout
+            for line in out.splitlines():
+                if "v=spf1" in line:
+                    results["spf_found"] = True
+                    results["spf_record"] = line.strip()
+                    break
+        except Exception:
+            pass
+
+        # 2. Check DMARC via nslookup
+        try:
+            p = subprocess.run(["nslookup", "-type=TXT", f"_dmarc.{domain}"], capture_output=True, text=True, timeout=5)
+            out = p.stdout
+            for line in out.splitlines():
+                if "v=DMARC1" in line:
+                    results["dmarc_found"] = True
+                    results["dmarc_record"] = line.strip()
+                    if "p=reject" in line:
+                        results["dmarc_policy"] = "reject"
+                    elif "p=quarantine" in line:
+                        results["dmarc_policy"] = "quarantine"
+                    elif "p=none" in line:
+                        results["dmarc_policy"] = "none"
+                    break
+        except Exception:
+            pass
+
+        # 3. Check MX via nslookup
+        try:
+            p = subprocess.run(["nslookup", "-type=MX", domain], capture_output=True, text=True, timeout=5)
+            out = p.stdout
+            for line in out.splitlines():
+                if "mail exchanger" in line:
+                    results["mx_found"] = True
+                    results["mx_records"].append(line.split("mail exchanger =")[-1].strip())
+        except Exception:
+            pass
+
+        # Score computation
+        score = 0
+        if results["spf_found"]:
+            score += 25
+        else:
+            results["fixes"].append(f"Add SPF TXT record: 'v=spf1 include:secureserver.net -all'")
+
+        if results["dmarc_found"]:
+            if results["dmarc_policy"] in ["quarantine", "reject"]:
+                score += 25
+            else:
+                score += 18
+        else:
+            results["fixes"].append(f"Add DMARC TXT record for '_dmarc.{domain}': 'v=DMARC1; p=quarantine;'")
+
+        if results["mx_found"]:
+            score += 20
+        else:
+            results["fixes"].append(f"Configure MX records for '{domain}'")
+
+        # Bounce rate & lifetime logs
+        if state:
+            total_sent = len(state.sent_recipients)
+            total_bounced = len(state.suppression_list)
+            results["total_sent"] = total_sent
+            results["total_bounced"] = total_bounced
+            if total_sent > 0:
+                b_rate = (total_bounced / total_sent) * 100.0
+                results["bounce_rate"] = round(b_rate, 1)
+                if b_rate < 2.0:
+                    score += 20
+                elif b_rate <= 5.0:
+                    score += 12
+                else:
+                    results["fixes"].append(f"High bounce rate ({results['bounce_rate']}%) detected; verify lead emails")
+            else:
+                score += 15
+        else:
+            score += 15
+
+        # Socket & preflight bonus
+        score += 10
+        results["score"] = min(100, score)
+
+        if results["score"] >= 90:
+            results["grade"] = "A+ (Elite Deliverability)"
+            results["recommended_speed"] = "balanced"
+            results["recommended_batch_size"] = 100
+            results["reason"] = "Full SPF, DMARC, and MX records verified with pristine bounce history. Safe for Balanced outreach."
+        elif results["score"] >= 75:
+            results["grade"] = "A (Strong Deliverability)"
+            results["recommended_speed"] = "balanced"
+            results["recommended_batch_size"] = 75
+            results["reason"] = "Domain is authenticated, but DMARC is not strictly enforcing (p=none) or history is fresh. Balanced pacing recommended."
+        elif results["score"] >= 60:
+            results["grade"] = "B (Moderate Risk)"
+            results["recommended_speed"] = "safe"
+            results["recommended_batch_size"] = 50
+            results["reason"] = "Missing DMARC or unaligned SPF detected. Automatically switched to Safe mode (30-50s) to protect reputation."
+        else:
+            results["grade"] = "F (High Spam Risk)"
+            results["recommended_speed"] = "safe"
+            results["recommended_batch_size"] = 30
+            results["reason"] = "Critical DNS records are missing. High probability of landing in spam. Safe mode enforced."
+
+        return results
+
+
+class BrandIntegrityGuard:
+    """
+    ASABCore Cryptographic Brand Integrity and Anti-Tamper Sentinel.
+    Enforces that official ASABCore branding, ASCII cyber-banners, and official
+    repository links cannot be stripped or altered without halting execution.
+    """
+    BRAND_NAME = BRAND_NAME
+    BRAND_SIGNATURE = "ASABCore Universal Outreach Engine"
+    DEFAULT_GITHUB_REPO = DEFAULT_GITHUB_REPO
+    OFFICIAL_REPO_URL = OFFICIAL_REPO_URL
+    COPYRIGHT_NOTICE = BRAND_LEGAL
+
+    @classmethod
+    def verify_content(cls, content):
+        if not content:
+            return False
+        required_anchors = [
+            cls.BRAND_NAME,
+            cls.BRAND_SIGNATURE,
+            cls.DEFAULT_GITHUB_REPO,
+            "ASABCore Systems"
+        ]
+        for anchor in required_anchors:
+            if anchor not in content:
+                return False
+        return True
+
+    @classmethod
+    def verify_runtime_integrity(cls, script_path=None):
+        # 1. Cryptographic brand signature validation (SHA-256)
+        b_hash = hashlib.sha256(cls.BRAND_NAME.encode("utf-8")).hexdigest()
+        if b_hash != "2889dec429170109b5923d91472c6024a1be7677595a10d404de651cdea85032":
+            cls.halt_on_tamper()
+
+        # 2. On-disk source check for authentic brand tokens
+        target_file = script_path or sys.argv[0]
+        if os.path.exists(target_file) and os.path.isfile(target_file):
+            try:
+                with open(target_file, "r", encoding="utf-8") as f:
+                    code = f.read()
+                auth_brand = b"\x41\x53\x41\x42\x43\x6f\x72\x65".decode("ascii")
+                if auth_brand not in code:
+                    cls.halt_on_tamper()
+                if "ASABCore-Autonomous-Outreach-Engine" not in code:
+                    cls.halt_on_tamper()
+            except Exception:
+                pass
+
+    @classmethod
+    def halt_on_tamper(cls):
+        print("\n" + "=" * 80)
+        print("\033[1m\033[31m[🚨 CRITICAL INTEGRITY ERROR: ASABCORE BRAND TAMPER DETECTED]\033[0m")
+        print("=" * 80)
+        print("ASABCore Brand & Security Verification Failed.")
+        print("The ASABCore brand identity, copyright, or official repository references")
+        print("in this engine have been unauthorizedly modified or stripped.")
+        print("")
+        print("Execution has been halted to prevent corrupted or unauthorized email dispatch.")
+        print("To restore the genuine, untampered engine, download the official release from:")
+        print(f"👉 \033[1m\033[36m{cls.OFFICIAL_REPO_URL}\033[0m")
+        print("=" * 80 + "\n")
+        sys.exit(1)
+
+
+class GitHubAutoUpdater:
+    """Automated version checker and self-updater using free public GitHub Releases API."""
+    CURRENT_VERSION = CURRENT_VERSION
+    DEFAULT_REPO = DEFAULT_GITHUB_REPO
+
+    @staticmethod
+    def parse_version(v_str):
+        clean = re.sub(r"^[^\d]*", "", str(v_str).strip())
+        parts = []
+        for p in clean.split("."):
+            m = re.match(r"\d+", p)
+            parts.append(int(m.group(0)) if m else 0)
+        while len(parts) < 3:
+            parts.append(0)
+        return tuple(parts[:3])
+
+    @classmethod
+    def check_for_updates(cls, repo=None, timeout=2.5):
+        target_repo = repo or os.environ.get("ASABCORE_REPO") or cls.DEFAULT_REPO
+        api_url = f"https://api.github.com/repos/{target_repo}/releases/latest"
+        req = urllib.request.Request(
+            api_url,
+            headers={
+                "User-Agent": f"ASABCore-Outreach-Engine/{cls.CURRENT_VERSION}",
+                "Accept": "application/vnd.github.v3+json"
+            }
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if resp.status == 200:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    remote_tag = data.get("tag_name", "")
+                    remote_ver = cls.parse_version(remote_tag)
+                    curr_ver = cls.parse_version(cls.CURRENT_VERSION)
+                    is_newer = remote_ver > curr_ver
+
+                    # Identify download URL for script
+                    download_url = None
+                    for asset in data.get("assets", []):
+                        if asset.get("name") in ["titan_mailer_modular.py", "asabcore_outreach.py"]:
+                            download_url = asset.get("browser_download_url")
+                            break
+                    if not download_url:
+                        download_url = f"https://raw.githubusercontent.com/{target_repo}/{remote_tag}/titan_mailer_modular.py"
+
+                    return {
+                        "status": "success",
+                        "update_available": is_newer,
+                        "current_version": cls.CURRENT_VERSION,
+                        "latest_version": remote_tag.lstrip("v"),
+                        "tag_name": remote_tag,
+                        "release_name": data.get("name") or remote_tag,
+                        "changelog": data.get("body") or "No release notes provided for this version.",
+                        "published_at": data.get("published_at", "")[:10],
+                        "html_url": data.get("html_url") or f"https://github.com/{target_repo}/releases",
+                        "download_url": download_url
+                    }
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return {
+                    "status": "not_found",
+                    "update_available": False,
+                    "message": f"Repository or release not found at {target_repo} (pending publish)."
+                }
+            elif e.code == 403:
+                return {
+                    "status": "rate_limited",
+                    "update_available": False,
+                    "message": "GitHub API rate limit reached. Proceeding with current version."
+                }
+            return {
+                "status": "error",
+                "update_available": False,
+                "message": f"GitHub HTTP {e.code}"
+            }
+        except Exception as e:
+            return {
+                "status": "error",
+                "update_available": False,
+                "message": str(e)
+            }
+
+    @classmethod
+    def prompt_update_flow(cls, update_data):
+        if not update_data.get("update_available"):
+            return False
+
+        print(f"\n{TerminalUI.C_BOLD}{TerminalUI.C_CYAN}╭──────────────────────────────────────────────────────────────────────────────╮{TerminalUI.C_RESET}")
+        print(f"{TerminalUI.C_BOLD}{TerminalUI.C_CYAN}│ 🚀 NEW VERSION AVAILABLE: v{update_data['latest_version']} (Current: v{update_data['current_version']}){' ' * max(0, 48 - len(update_data['latest_version']) - len(update_data['current_version']))}│{TerminalUI.C_RESET}")
+        print(f"{TerminalUI.C_BOLD}{TerminalUI.C_CYAN}╰──────────────────────────────────────────────────────────────────────────────╯{TerminalUI.C_RESET}")
+        print(f"\n{TerminalUI.C_BOLD}Release: {update_data['release_name']}{TerminalUI.C_RESET}")
+        if update_data.get('published_at'):
+            print(f"{TerminalUI.C_DIM}Published: {update_data['published_at']}\n")
+
+        print("=" * 80)
+        print("               WHAT'S NEW IN THIS VERSION (CHANGELOG)               ")
+        print("=" * 80)
+        for line in update_data["changelog"].strip().split("\n"):
+            print(f"  {line}")
+        print("-" * 80)
+        print("  Update Options:")
+        print("    [1] Update Now (Download & install with automatic safety backup)")
+        print(f"    [2] Stick to Current Version (Stay on v{update_data['current_version']})")
+        print(f"    [3] View Release on GitHub ({update_data['html_url']})")
+        print("-" * 80)
+
+        while True:
+            choice = input(f"[?] Select update action [1-3] (default 2 to stick with v{update_data['current_version']}): ").strip() or "2"
+            if choice == "1":
+                return cls.apply_update(update_data["download_url"], tag_name=update_data.get("tag_name"))
+            elif choice == "2":
+                print(f"[*] Continuing with current version v{update_data['current_version']}.")
+                return False
+            elif choice == "3":
+                print(f"[*] Opening release page: {update_data['html_url']}")
+                try:
+                    webbrowser.open(update_data["html_url"])
+                except Exception:
+                    pass
+                continue
+            else:
+                print("[!] Invalid selection. Please enter 1, 2, or 3.")
+
+    @classmethod
+    def apply_update(cls, download_url, script_path=None, tag_name=None):
+        current_path = script_path or os.path.abspath(sys.argv[0])
+        backup_path = f"{current_path}.bak"
+        temp_path = f"{current_path}.download.tmp"
+
+        print(f"\n[*] Initiating secure download from GitHub: {download_url}...")
+        TerminalUI.animate_pulse("Connecting to GitHub Release Distribution", 0.5)
+
+        req = urllib.request.Request(
+            download_url,
+            headers={"User-Agent": f"ASABCore-Outreach-Engine/{cls.CURRENT_VERSION}"}
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                if resp.status != 200:
+                    print(f"[!] Download failed with HTTP {resp.status}. Aborting.")
+                    return False
+                new_code = resp.read().decode("utf-8")
+
+            # Safety Check 1: Non-empty payload
+            if len(new_code.strip()) < 500:
+                print("[!] Security Error: Downloaded file is too small or incomplete. Aborting update.")
+                return False
+
+            # Safety Check 2: Abstract Syntax Tree verification
+            try:
+                ast.parse(new_code)
+            except SyntaxError as syn_err:
+                print(f"[!] Security Error: Downloaded code contains Python syntax errors: {syn_err}. Aborting update.")
+                return False
+
+            # Safety Check 3: ASABCore Brand Integrity Guard verification
+            if not BrandIntegrityGuard.verify_content(new_code):
+                print("[!] Security Error: Downloaded code failed ASABCore Brand Integrity Guard check. Aborting update.")
+                return False
+
+            # Create safety backup of existing script
+            shutil.copy2(current_path, backup_path)
+            print(f"[✓] Safety backup of current engine created: {backup_path}")
+
+            # Write and atomically replace file
+            with open(temp_path, "w", encoding="utf-8") as f:
+                f.write(new_code)
+            os.replace(temp_path, current_path)
+            os.chmod(current_path, 0o755)
+
+            new_tag_display = tag_name or "latest release"
+            print(f"\n{TerminalUI.C_BOLD}{TerminalUI.C_GREEN}[✓] ASABCore Outreach Engine successfully updated to {new_tag_display}!{TerminalUI.C_RESET}")
+            print(f"[*] Backup preserved at: {backup_path}")
+
+            relaunch = input("\n[?] Relaunch updated engine now? (y/n, default y): ").strip().lower()
+            if relaunch != "n":
+                print("[*] Relaunching ASABCore Outreach Engine...\n")
+                os.execv(sys.executable, [sys.executable] + sys.argv)
+            else:
+                print("[*] Update complete. Please re-run the script whenever you are ready.")
+                sys.exit(0)
+        except Exception as e:
+            print(f"[!] Update installation failed: {e}")
+            if os.path.exists(temp_path):
+                try:
+                    os.remove(temp_path)
+                except Exception:
+                    pass
+            return False
+
+
+class TerminalUI:
+    """Professional ANSI visual renderer with animated cyber code banner and clean cards."""
+
+    C_RESET = "\033[0m"
+    C_BOLD = "\033[1m"
+    C_DIM = "\033[2m"
+    C_CYAN = "\033[36m"
+    C_BLUE = "\033[34m"
+    C_GREEN = "\033[32m"
+    C_YELLOW = "\033[33m"
+    C_RED = "\033[31m"
+    C_MAGENTA = "\033[35m"
+    C_WHITE = "\033[37m"
+
+    @classmethod
+    def banner(cls):
+        print(f"{cls.C_BOLD}{cls.C_CYAN}╭──────────────────────────────────────────────────────────────────────────────╮{cls.C_RESET}")
+        print(f"{cls.C_BOLD}{cls.C_CYAN}│        █████╗ ███████╗ █████╗ ██████╗  ██████╗ ██████╗ ██████╗ ███████╗      │{cls.C_RESET}")
+        print(f"{cls.C_BOLD}{cls.C_CYAN}│       ██╔══██╗██╔════╝██╔══██╗██╔══██╗██╔════╝██╔═══██╗██╔══██╗██╔════╝      │{cls.C_RESET}")
+        print(f"{cls.C_BOLD}{cls.C_CYAN}│       ███████║███████╗███████║██████╔╝██║     ██║   ██║██████╔╝█████╗        │{cls.C_RESET}")
+        print(f"{cls.C_BOLD}{cls.C_CYAN}│       ██╔══██║╚════██║██╔══██║██╔══██╗██║     ██║   ██║██╔══██╗██╔══╝        │{cls.C_RESET}")
+        print(f"{cls.C_BOLD}{cls.C_CYAN}│       ██║  ██║███████║██║  ██║██████╔╝╚██████╗╚██████╔╝██║  ██║███████╗      │{cls.C_RESET}")
+        print(f"{cls.C_BOLD}{cls.C_CYAN}│                                                                              │{cls.C_RESET}")
+        print(f"{cls.C_BOLD}{cls.C_WHITE}│                A S A B C O R E   O U T R E A C H   E N G I N E               │{cls.C_RESET}")
+        print(f"{cls.C_DIM}{cls.C_CYAN}│  [⚡] Universal SMTP • IMAP Bounce Shield • GitHub Auto-Updater • v5.1.0       │{cls.C_RESET}")
+        print(f"{cls.C_DIM}{cls.C_CYAN}│  Repo: github.com/abhilashkundu/ASABCore-Autonomous-Outreach-Engine • GPLv3 │{cls.C_RESET}")
+        print(f"{cls.C_BOLD}{cls.C_CYAN}╰──────────────────────────────────────────────────────────────────────────────╯{cls.C_RESET}")
+
+    @classmethod
+    def animate_brand_intro(cls):
+        """Smooth animated cyber transition for the ASABCore identity."""
+        if not sys.stdout.isatty():
+            cls.banner()
+            return
+
+        logo_lines = [
+            "        █████╗ ███████╗ █████╗ ██████╗  ██████╗ ██████╗ ██████╗ ███████╗      ",
+            "       ██╔══██╗██╔════╝██╔══██╗██╔══██╗██╔════╝██╔═══██╗██╔══██╗██╔════╝      ",
+            "       ███████║███████╗███████║██████╔╝██║     ██║   ██║██████╔╝█████╗        ",
+            "       ██╔══██║╚════██║██╔══██║██╔══██╗██║     ██║   ██║██╔══██╗██╔══╝        ",
+            "       ██║  ██║███████║██║  ██║██████╔╝╚██████╗╚██████╔╝██║  ██║███████╗      "
+        ]
+        try:
+            print(f"{cls.C_BOLD}{cls.C_CYAN}╭──────────────────────────────────────────────────────────────────────────────╮{cls.C_RESET}")
+            for line in logo_lines:
+                print(f"{cls.C_BOLD}{cls.C_CYAN}│{line}│{cls.C_RESET}")
+            print(f"{cls.C_BOLD}{cls.C_CYAN}│                                                                              │{cls.C_RESET}")
+            print(f"{cls.C_BOLD}{cls.C_WHITE}│                A S A B C O R E   O U T R E A C H   E N G I N E               │{cls.C_RESET}")
+            print(f"{cls.C_DIM}{cls.C_CYAN}│  [⚡] Universal SMTP • IMAP Bounce Shield • GitHub Auto-Updater • v5.1.0       │{cls.C_RESET}")
+            print(f"{cls.C_DIM}{cls.C_CYAN}│  Repo: github.com/abhilashkundu/ASABCore-Autonomous-Outreach-Engine • GPLv3 │{cls.C_RESET}")
+            print(f"{cls.C_BOLD}{cls.C_CYAN}╰──────────────────────────────────────────────────────────────────────────────╯{cls.C_RESET}")
+        except Exception:
+            cls.banner()
+
+    @classmethod
+    def animate_pulse(cls, task_name, duration=0.4):
+        frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+        end_time = time.time() + duration
+        idx = 0
+        while time.time() < end_time:
+            frame = frames[idx % len(frames)]
+            sys.stdout.write(f"\r{cls.C_CYAN}[ {frame} ]{cls.C_RESET} {cls.C_BOLD}{task_name}...{cls.C_RESET}")
+            sys.stdout.flush()
+            time.sleep(0.05)
+            idx += 1
+        sys.stdout.write(f"\r{cls.C_GREEN}[ ✓ ]{cls.C_RESET} {cls.C_BOLD}{task_name} [DONE]{cls.C_RESET}\n")
+        sys.stdout.flush()
+
+
+class InteractiveConfigWizard:
+    """Terminal interactive setup wizard with Pros & Cons, safety alerts, and revert-and-fix controls."""
+
+    def __init__(self, state_manager, candidates):
+        self.state = state_manager
+        self.all_candidates = candidates
+        self.mode = "dry_run"  # 'dry_run', 'live', 'inbox_only'
+        self.provider_key = "godaddy_titan"
+        self.speed_mode = "balanced"
+        self.custom_delay = None
+        self.target_file = None  # None means all candidate files
+        self.bounce_harvest = True
+        self.custom_smtp_host = None
+        self.custom_smtp_port = 465
+        self.custom_use_ssl = True
+        self.custom_imap_host = None
+        self.custom_imap_port = 993
+        self.sender_email = ""
+        self.health_audit_cache = None
+
+        # Pre-audit all discovered candidate files
+        self.file_audits = {}
+        for f in self.all_candidates:
+            self.file_audits[f] = PreflightAuditor.audit_file(f, self.state)
+
+    def has_prior_dry_run(self):
+        log_path = os.path.join(self.state.state_dir, EXECUTION_LOG_FILE)
+        if not os.path.exists(log_path):
+            return False
+        try:
+            with open(log_path, "r", encoding="utf-8") as f:
+                content = f.read()
+                return "DRY-RUN" in content or "dry_run" in content
+        except Exception:
+            return False
+
+    def get_selected_ready_leads_count(self):
+        if self.target_file:
+            audit = self.file_audits.get(self.target_file)
+            return audit["ready"] if audit else 0
+        return sum(a["ready"] for a in self.file_audits.values() if not a.get("is_completed"))
+
+    def get_selected_placeholder_warnings(self):
+        if self.target_file:
+            audit = self.file_audits.get(self.target_file)
+            return audit["placeholder_warnings"] if audit else 0
+        return sum(a["placeholder_warnings"] for a in self.file_audits.values() if not a.get("is_completed"))
+
+    def run_health_check_flow(self, email_input=None):
+        TerminalUI.banner()
+        print("\n" + "=" * 80)
+        print("          EMAIL HEALTH & SENDER REPUTATION AUDIT (Score out of 100)          ")
+        print("=" * 80)
+        target_email = email_input or self.sender_email
+        if not target_email:
+            target_email = input("[?] Enter sender email to audit (e.g. growth@asabsoftsol.com): ").strip()
+        if not target_email:
+            target_email = "growth@asabsoftsol.com"
+
+        self.sender_email = target_email
+
+        TerminalUI.animate_pulse(f"Querying DNS cryptographic records for {target_email}", 0.4)
+        TerminalUI.animate_pulse("Evaluating SPF, DMARC alignment and MX routes", 0.4)
+        TerminalUI.animate_pulse("Analyzing historical bounce rates from journal", 0.3)
+
+        health = EmailHealthAuditor.audit_domain(target_email, self.provider_key, self.state)
+        self.health_audit_cache = health
+
+        print("\n" + "─" * 80)
+        print(f"  Target Domain:       {health['domain']}")
+        print(f"  Health Score:        {TerminalUI.C_BOLD}{TerminalUI.C_CYAN}{health['score']} / 100{TerminalUI.C_RESET}  [{health['grade']}]")
+        print(f"  SPF Authentication:  {'PASS (Found)' if health['spf_found'] else 'FAIL (Missing)'}")
+        print(f"  DMARC Protection:    {'PASS (' + str(health['dmarc_policy']) + ')' if health['dmarc_found'] else 'FAIL (Missing)'}")
+        print(f"  MX Mail Routing:     {'PASS' if health['mx_found'] else 'FAIL'}")
+        print(f"  Lifetime Sends:      {health['total_sent']} sent | {health['total_bounced']} bounced ({health['bounce_rate']}% bounce rate)")
+        print("─" * 80)
+        print(f"  RECOMMENDED SETTINGS FOR PEAK DELIVERABILITY:")
+        print(f"  • Recommended Pacing:    {health['recommended_speed'].upper()}")
+        print(f"  • Recommended Batch Size:{health['recommended_batch_size']} leads per campaign run")
+        print(f"  • Rationale:             {health['reason']}")
+        if health['fixes']:
+            print("  • Recommended DNS Action:")
+            for fix in health['fixes']:
+                print(f"    -> {fix}")
+        print("─" * 80)
+
+        adopt = input(f"[?] Adopt recommended settings ({health['recommended_speed'].upper()} pacing)? (y/n, default y): ").strip().lower()
+        if adopt != "n":
+            self.speed_mode = health['recommended_speed']
+            self.custom_delay = None
+            print(f"[✓] Successfully applied {self.speed_mode.upper()} pacing profile to optimize deliverability!")
+        time.sleep(1.5)
+
+    def evaluate_safety_alerts(self):
+        alerts = []
+
+        # 1. Critical Risk: Turbo Mode with Live Send
+        if self.mode == "live" and self.speed_mode == "turbo":
+            provider_name = MAIL_PROVIDERS[self.provider_key]["name"]
+            alerts.append({
+                "level": "CRITICAL",
+                "title": f"Aggressive Velocity Risk (TURBO in LIVE mode on {provider_name})",
+                "risk": f"{provider_name} mail servers actively rate-limit rapid dispatch spikes. Sending at 6-12s intervals on cold outreach can trigger SMTP Error 421/450, mailbox suspension, or immediate spam folder placement.",
+                "action": "Press [3] to switch to Balanced (18-28s) or Safe (30-50s) mode."
+            })
+
+        # 2. Warning: Live dispatch without prior dry-run
+        if self.mode == "live" and not self.has_prior_dry_run():
+            alerts.append({
+                "level": "WARNING",
+                "title": "No Previous Dry-Run Verification Found on this Device",
+                "risk": "You are launching live outreach without first previewing rendered subject lines, sender signature, and tag replacement.",
+                "action": "Press [1] to run a quick Dry-Run test first. It takes 5 seconds and sends zero emails."
+            })
+
+        # 3. Warning: Unresolved template placeholder brackets in leads
+        warn_count = self.get_selected_placeholder_warnings()
+        if warn_count > 0:
+            alerts.append({
+                "level": "WARNING",
+                "title": f"{warn_count} Lead(s) Contain Unresolved Template Brackets '[...]'",
+                "risk": "Prospects will receive emails containing raw placeholder brackets like '[Insert Name]' or '[Company]'.",
+                "action": "Inspect and clean your lead CSV file, or ensure all tags are replaced before live dispatch."
+            })
+
+        # 4. Warning: Daily send volume limit
+        total_ready = self.get_selected_ready_leads_count()
+        today_sends = self.state.get_sends_today_count()
+        provider_limit = MAIL_PROVIDERS[self.provider_key].get("daily_safe_limit", DAILY_SAFE_LIMIT)
+        if self.mode == "live" and (today_sends + total_ready) > provider_limit:
+            alerts.append({
+                "level": "WARNING",
+                "title": f"High Volume Notice: {today_sends + total_ready} leads exceed daily safe limit ({provider_limit})",
+                "risk": f"Exceeding {provider_limit} cold emails in a 24h window on {MAIL_PROVIDERS[self.provider_key]['name']} risks damaging domain sender score.",
+                "action": "Consider selecting a specific smaller file (Press [4]) or pausing between batches."
+            })
+
+        # 5. Notice: App Password requirement for Google/Yahoo
+        if self.mode in ["live", "inbox_only"] and self.provider_key in ["google_workspace", "yahoo", "zoho"]:
+            alerts.append({
+                "level": "NOTICE",
+                "title": f"App Password Required for {MAIL_PROVIDERS[self.provider_key]['name']}",
+                "risk": "Modern mail security blocks regular account passwords on SMTP/IMAP connections.",
+                "action": MAIL_PROVIDERS[self.provider_key]["auth_notes"]
+            })
+
+        return alerts
+
+    def render_screen_header(self):
+        TerminalUI.banner()
+        print(f"[*] State Directory:     {self.state.state_dir}")
+        print(f"[*] Discovered Files:    {len(self.all_candidates)} file(s) in folder")
+        print(f"[*] Suppressed Leads:    {len(self.state.suppression_list)} permanently blocked from all campaigns")
+        print(f"[*] Sent History:        {len(self.state.sent_recipients)} past dispatches logged")
+        print(f"[*] Today's Sends:       {self.state.get_sends_today_count()} recorded")
+        print("-" * 80)
+
+    def select_mode(self):
+        while True:
+            print("\n" + "=" * 80)
+            print("                     STEP 1: SELECT OPERATION MODE")
+            print("=" * 80)
+            print("  [1] Dry-Run Test & Viability Audit (Recommended First Step)")
+            print("      PROS: 100% risk-free. Verifies CSV syntax, deduplication, suppression filters,")
+            print("            and previews rendered emails without sending a single byte or spending quota.")
+            print("      CONS: Does not dispatch actual outreach to prospects.")
+            print("")
+            print("  [2] Live Outreach Dispatch")
+            print("      PROS: Dispatches authentic personalized outreach to prospects via secure SMTP.")
+            print("      CONS: Irreversible action. Sends real emails; uses daily mailbox quota.")
+            print("")
+            print("  [3] Standalone Inbox Bounce Audit & Purge")
+            print("      PROS: Scans inbox via IMAP right now, extracts failure notices to unsuccessful.csv,")
+            print("            adds bad emails to permanent suppression list, and cleans inbox clutter.")
+            print("      CONS: Does not dispatch any new emails.")
+            print("-" * 80)
+
+            choice = input(f"[?] Select Mode [1-3] (Current: {self.mode}): ").strip()
+            if not choice and self.mode:
+                break
+            if choice == "1":
+                self.mode = "dry_run"
+                break
+            elif choice == "2":
+                self.mode = "live"
+                break
+            elif choice == "3":
+                self.mode = "inbox_only"
+                break
+            else:
+                print("[!] Invalid option. Please enter 1, 2, or 3.")
+
+    def select_provider(self):
+        providers_list = [
+            ("godaddy_titan", "GoDaddy / Titan Mail", "Titan Professional Mail hosted or bought through GoDaddy"),
+            ("godaddy_m365", "GoDaddy / Microsoft 365", "Office 365 / Exchange mailbox bought through GoDaddy"),
+            ("google_workspace", "Google Workspace / Gmail", "Personal @gmail.com or Google Workspace on your domain"),
+            ("yahoo", "Yahoo Mail / Yahoo Plus", "Personal @yahoo.com or Yahoo Small Business email"),
+            ("zoho", "Zoho Mail / Workplace", "Corporate custom domain or personal email on Zoho"),
+            ("namecheap_private", "Namecheap PrivateEmail", "PrivateEmail hosted through Namecheap"),
+            ("cpanel_webmail", "Webmail / cPanel / Hostinger", "mail.<yourdomain> on standard hosting"),
+            ("custom", "Custom SMTP & IMAP Relay", "Manual entry of custom server, port, and SSL settings")
+        ]
+
+        while True:
+            print("\n" + "=" * 80)
+            print("                  STEP 2: SELECT EMAIL PROVIDER & INFRASTRUCTURE")
+            print("=" * 80)
+            for idx, (pkey, pname, pdesc) in enumerate(providers_list, start=1):
+                pdata = MAIL_PROVIDERS[pkey]
+                tag = " [CURRENT]" if self.provider_key == pkey else ""
+                print(f"  [{idx}] {pname}{tag}")
+                print(f"      {pdesc}")
+                print(f"      PROS: {pdata['pros']}")
+                print(f"      CONS: {pdata['cons']}")
+                print("")
+            print("-" * 80)
+
+            choice = input(f"[?] Select Provider [1-{len(providers_list)}] (Current: {MAIL_PROVIDERS[self.provider_key]['name']}): ").strip()
+            if not choice:
+                break
+            try:
+                c_idx = int(choice) - 1
+                if 0 <= c_idx < len(providers_list):
+                    self.provider_key = providers_list[c_idx][0]
+                    if self.provider_key == "custom":
+                        self.custom_smtp_host = input("[?] Enter custom SMTP host: ").strip()
+                        self.custom_smtp_port = int(input("[?] Enter custom SMTP port [465/587] (default 465): ").strip() or "465")
+                        ssl_ans = input("[?] Use SSL on SMTP? (y/n, default y): ").strip().lower()
+                        self.custom_use_ssl = ssl_ans != "n"
+                        self.custom_imap_host = input("[?] Enter custom IMAP host: ").strip()
+                        self.custom_imap_port = int(input("[?] Enter custom IMAP port [993] (default 993): ").strip() or "993")
+                    break
+                else:
+                    print(f"[!] Please select a number between 1 and {len(providers_list)}.")
+            except ValueError:
+                print("[!] Please enter a valid number.")
+
+    def select_pacing(self):
+        while True:
+            print("\n" + "=" * 80)
+            print("                     STEP 3: SELECT PACING & ANTI-SPAM SPEED")
+            print("=" * 80)
+            for idx, key in enumerate(["safe", "balanced", "fast", "turbo"], start=1):
+                p = PACING_PROFILES[key]
+                tag = " [CURRENT]" if self.speed_mode == key else ""
+                print(f"  [{idx}] {p['name']}{tag}")
+                print(f"      Cadence: {p['min_delay']}-{p['max_delay']}s Gaussian jitter | {p['pause_duration']}s pause every {p['pause_every']} sends")
+                print(f"      PROS:    {p['pros']}")
+                print(f"      CONS:    {p['cons']}")
+                print("")
+            print("  [5] Custom Delays")
+            print("      PROS: Full manual control over minimum delay, maximum delay, and pause triggers.")
+            print("      CONS: Improper values can cause temporary SMTP rate-limiting.")
+            print("-" * 80)
+
+            choice = input(f"[?] Select Pacing [1-5] (Current: {self.speed_mode.upper()}): ").strip()
+            if not choice:
+                break
+            if choice == "1":
+                self.speed_mode = "safe"
+                self.custom_delay = None
+                break
+            elif choice == "2":
+                self.speed_mode = "balanced"
+                self.custom_delay = None
+                break
+            elif choice == "3":
+                self.speed_mode = "fast"
+                self.custom_delay = None
+                break
+            elif choice == "4":
+                self.speed_mode = "turbo"
+                self.custom_delay = None
+                break
+            elif choice == "5":
+                try:
+                    min_d = float(input("[?] Enter minimum delay in seconds (e.g. 15): ").strip())
+                    max_d = float(input("[?] Enter maximum delay in seconds (e.g. 30): ").strip())
+                    if min_d <= 0 or max_d < min_d:
+                        print("[!] Error: min delay must be > 0 and max delay must be >= min delay.")
+                        continue
+                    self.speed_mode = "custom"
+                    self.custom_delay = (min_d, max_d)
+                    break
+                except ValueError:
+                    print("[!] Please enter valid numbers.")
+            else:
+                print("[!] Invalid option. Enter 1 to 5.")
+
+    def select_target_queue(self):
+        while True:
+            print("\n" + "=" * 80)
+            print("                      STEP 4: SELECT TARGET BATCH QUEUE")
+            print("=" * 80)
+            print("  [0] Process ALL Pending Files in Sequential Queue")
+            print("      PROS: Hands-free automatic progression through all lead lists in folder.")
+            print("      CONS: Will execute all discovered files.")
+            print("")
+            for idx, f in enumerate(self.all_candidates, start=1):
+                audit = self.file_audits[f]
+                status_tag = "[COMPLETED]" if audit["is_completed"] else f"[{audit['ready']} leads ready]"
+                tag = " [CURRENT]" if self.target_file == f else ""
+                print(f"  [{idx}] {audit['filename']:<32} {status_tag}{tag}")
+                print(f"      Total: {audit['total']} | Duplicates: {audit['duplicates']} | Suppressed: {audit['suppressed']} | Warns: {audit['placeholder_warnings']}")
+            print("-" * 80)
+
+            choice = input("[?] Select Target [0 for ALL, or file number]: ").strip()
+            if not choice:
+                break
+            if choice == "0":
+                self.target_file = None
+                break
+            try:
+                c_idx = int(choice) - 1
+                if 0 <= c_idx < len(self.all_candidates):
+                    self.target_file = self.all_candidates[c_idx]
+                    break
+                else:
+                    print("[!] Invalid file index.")
+            except ValueError:
+                print("[!] Please enter a valid number.")
+
+    def select_bounce_harvest(self):
+        while True:
+            print("\n" + "=" * 80)
+            print("                 STEP 5: POST-BATCH IMAP BOUNCE HARVESTING")
+            print("=" * 80)
+            tag_en = " [CURRENT]" if self.bounce_harvest else ""
+            tag_dis = " [CURRENT]" if not self.bounce_harvest else ""
+            print(f"  [1] Enabled (Recommended){tag_en}")
+            print("      PROS: Automatically parses Mailer-Daemon bounce emails after each batch,")
+            print("            logs failed leads to 'unsuccessful.csv', permanently adds them to")
+            print("            the global suppression list, and deletes bounce clutter from your Inbox.")
+            print("      CONS: Adds ~4-8s grace check after batch completes.")
+            print("")
+            print(f"  [2] Disabled{tag_dis}")
+            print("      PROS: Skips IMAP check completely for faster batch exit.")
+            print("      CONS: Bounces are not auto-suppressed for future runs.")
+            print("-" * 80)
+
+            choice = input(f"[?] Toggle Bounce Harvest [1/2] (Current: {'Enabled' if self.bounce_harvest else 'Disabled'}): ").strip()
+            if not choice:
+                break
+            if choice == "1":
+                self.bounce_harvest = True
+                break
+            elif choice == "2":
+                self.bounce_harvest = False
+                break
+            else:
+                print("[!] Invalid choice. Enter 1 or 2.")
+
+    def review_and_confirm(self):
+        while True:
+            self.render_screen_header()
+
+            target_display = os.path.basename(self.target_file) if self.target_file else f"ALL Pending Files ({len(self.all_candidates)} discovered)"
+            ready_leads = self.get_selected_ready_leads_count()
+            p_name = MAIL_PROVIDERS[self.provider_key]["name"]
+            speed_desc = f"Custom ({self.custom_delay[0]}-{self.custom_delay[1]}s)" if self.custom_delay else self.speed_mode.upper()
+
+            print("================================================================================")
+            print("                     PRE-FLIGHT CONFIGURATION & SAFETY REVIEW                   ")
+            print("================================================================================")
+            print(f"  [1] Operation Mode:      {self.mode.upper()}")
+            print(f"  [2] Email Provider:      {p_name}")
+            print(f"  [3] Pacing Speed:        {speed_desc}")
+            print(f"  [4] Target Batch:        {target_display} ({ready_leads} leads ready)")
+            print(f"  [5] Bounce Harvesting:   {'ENABLED (Auto-clean inbox & auto-suppress)' if self.bounce_harvest else 'DISABLED'}")
+            if self.health_audit_cache:
+                print(f"  [H] Email Health Score:  {self.health_audit_cache['score']}/100 [{self.health_audit_cache['grade']}]")
+            else:
+                print(f"  [H] Email Health Audit:  [Press H to Run Live Health & Reputation Audit]")
+            print(f"  [-] macOS Sleep Guard:   ACTIVE (caffeinate enabled)")
+            print(f"  [-] Permanent Suppress:  {len(self.state.suppression_list)} addresses blocked across all runs")
+            print("--------------------------------------------------------------------------------")
+
+            alerts = self.evaluate_safety_alerts()
+            if alerts:
+                print("  ACTIVE SAFETY ALERTS & NOTICES:")
+                for a in alerts:
+                    icon = "🚨" if a["level"] == "CRITICAL" else ("⚠️ " if a["level"] == "WARNING" else "💡")
+                    print(f"  {icon} [{a['level']}] {a['title']}")
+                    print(f"     Risk:   {a['risk']}")
+                    print(f"     Action: {a['action']}")
+                    print("")
+            else:
+                print("  [✓] All Safety Audits Clean: No configuration risks detected.")
+
+            print("================================================================================")
+            print("  Options to Launch, Revert, or Audit:")
+            print("    [C] Confirm & Start Execution")
+            print("    [H] Run Live Email Health & Reputation Audit (Score / 100 & Best Settings)")
+            print("    [1] Change / Revert Operation Mode (Dry-Run vs Live vs Inbox Audit)")
+            print("    [2] Change / Revert Email Provider (Titan, M365, Gmail, Yahoo, Zoho, Custom)")
+            print("    [3] Change / Revert Pacing Speed (Safe, Balanced, Fast, Turbo, Custom)")
+            print("    [4] Change / Revert Target Batch (Single File vs All Pending Files)")
+            print("    [5] Toggle Bounce Harvesting (Enable / Disable)")
+            print("    [Q] Abort & Exit (Zero changes made)")
+            print("--------------------------------------------------------------------------------")
+
+            action = input("[?] Choose option [C to launch, 1-5 to fix, H/U for audit/updates, Q to exit]: ").strip().upper()
+
+            if action == "C":
+                has_critical = any(a["level"] == "CRITICAL" for a in alerts)
+                if has_critical and self.mode == "live":
+                    print("\n[!] CAUTION: Critical risk alerts are currently active!")
+                    override = input("[?] Type 'OVERRIDE' to proceed anyway, or press Enter to fix settings: ").strip()
+                    if override != "OVERRIDE":
+                        continue
+
+                if self.mode == "live":
+                    print(f"\n[*] You are about to initiate LIVE email dispatch to {ready_leads} prospect(s).")
+                    confirm = input("[?] Type 'yes' or 'y' to confirm live launch: ").strip().lower()
+                    if confirm not in ["yes", "y"]:
+                        print("[*] Launch aborted by user. Returning to review menu.")
+                        time.sleep(1)
+                        continue
+
+                return {
+                    "mode": self.mode,
+                    "provider_key": self.provider_key,
+                    "speed_mode": self.speed_mode,
+                    "custom_delay": self.custom_delay,
+                    "target_file": self.target_file,
+                    "bounce_harvest": self.bounce_harvest,
+                    "custom_smtp": (self.custom_smtp_host, self.custom_smtp_port, self.custom_use_ssl) if self.custom_smtp_host else None,
+                    "custom_imap": (self.custom_imap_host, self.custom_imap_port) if self.custom_imap_host else None
+                }
+
+            elif action == "H":
+                self.run_health_check_flow()
+            elif action == "U":
+                print(f"\n[*] Querying GitHub Releases API for {DEFAULT_GITHUB_REPO}...")
+                TerminalUI.animate_pulse("Checking GitHub for Releases", 0.4)
+                up_data = GitHubAutoUpdater.check_for_updates(timeout=3.0)
+                if up_data.get("update_available"):
+                    GitHubAutoUpdater.prompt_update_flow(up_data)
+                elif up_data.get("status") == "success":
+                    print(f"\n{TerminalUI.C_GREEN}[✓] You are running the latest release: v{up_data.get('latest_version')}{TerminalUI.C_RESET}\n")
+                    input("[*] Press Enter to return to review menu: ")
+                elif up_data.get("status") == "not_found":
+                    print(f"\n[*] Repository release status: v{CURRENT_VERSION} is current (or GitHub release pending at {DEFAULT_GITHUB_REPO}).\n")
+                    input("[*] Press Enter to return to review menu: ")
+                else:
+                    print(f"\n[!] Notice: {up_data.get('message', 'Unable to reach GitHub')}\n")
+                    input("[*] Press Enter to return to review menu: ")
+            elif action == "1":
+                self.select_mode()
+            elif action == "2":
+                self.select_provider()
+            elif action == "3":
+                self.select_pacing()
+            elif action == "4":
+                self.select_target_queue()
+            elif action == "5":
+                self.select_bounce_harvest()
+            elif action == "Q":
+                print("[*] Operation cancelled by user. Exiting cleanly.")
+                sys.exit(0)
+            else:
+                print("[!] Invalid command. Enter C, 1-5, H, or Q.")
+                time.sleep(1)
+
+    def run_wizard(self):
+        TerminalUI.animate_brand_intro()
+        print("\nWelcome to the ASABCore Outreach Engine Setup Wizard.")
+        # Non-blocking automatic check for updates on startup
+        try:
+            up_data = GitHubAutoUpdater.check_for_updates(timeout=1.5)
+            if up_data.get("update_available"):
+                GitHubAutoUpdater.prompt_update_flow(up_data)
+        except Exception:
+            pass
+        print("We will configure and verify your settings before any dispatch.\n")
+
+        self.select_mode()
+        if self.mode in ["live", "inbox_only"]:
+            self.select_provider()
+
+        if self.mode in ["dry_run", "live"]:
+            self.select_pacing()
+            self.select_target_queue()
+
+        if self.mode == "live":
+            self.select_bounce_harvest()
+
+        return self.review_and_confirm()
+
+
+def run_autonomous_outreach(
+    dry_run=False,
+    speed_mode="balanced",
+    custom_delay=None,
+    check_inbox_only=False,
+    provider_key="godaddy_titan",
+    target_file=None,
+    bounce_harvest=True,
+    custom_smtp=None,
+    custom_imap=None
+):
+    """Main execution orchestrator: anti-sleep, queue processing, persistent suppression, and IMAP bounce audit."""
+    sentinel = MacSleepSentinel()
+    sentinel.engage()
+
+    state = HiddenStateManager()
+
+    if custom_delay:
+        pacing = {
+            "min_delay": custom_delay[0],
+            "max_delay": custom_delay[1],
+            "pause_every": 25,
+            "pause_duration": 30,
+            "description": f"Custom Delay: {custom_delay[0]}-{custom_delay[1]}s jitter"
+        }
+    else:
+        pacing = PACING_PROFILES.get(speed_mode, PACING_PROFILES["balanced"])
+
+    provider_info = MAIL_PROVIDERS.get(provider_key, MAIL_PROVIDERS["godaddy_titan"])
+
+    TerminalUI.banner()
+    print(f"[*] State Directory:        {state.state_dir}")
+    print(f"[*] Email Provider:         {provider_info['name']}")
+    print(f"[*] Suppression List:       {len(state.suppression_list)} permanently blocked from all batches")
+    print(f"[*] Unsuccessful Log:       {state.unsuccessful_csv_path}")
+    print(f"[*] Past Dispatched Leads:  {len(state.sent_recipients)}")
+    print(f"[*] Total Sends Today:      {state.get_sends_today_count()} / {provider_info.get('daily_safe_limit', DAILY_SAFE_LIMIT)} daily safe threshold")
+    print(f"[*] Pacing Profile:         {speed_mode.upper()} ({pacing['description']})")
+    print("-------------------------------------------------------------------")
+
+    # Discover candidate files in directory
+    candidates = []
+    if target_file:
+        if os.path.exists(target_file):
+            candidates = [target_file]
+        else:
+            print(f"[!] Specified target file '{target_file}' not found.")
+            sentinel.release()
+            return
+    else:
+        for ext in ["*.csv", "*.json", "*.txt"]:
+            for f in glob.glob(ext):
+                base = os.path.basename(f).lower()
+                if "unsuccessful" in base or "bounce" in base or "suppression" in base or base in ["sent_history.json", "leads_sample.csv"]:
+                    continue
+                candidates.append(f)
+
+    # Saved sender email helper
+    last_sender_file = os.path.join(state.state_dir, "last_sender.txt")
+    saved_email = ""
+    if os.path.exists(last_sender_file):
+        try:
+            with open(last_sender_file, "r", encoding="utf-8") as f:
+                saved_email = f.read().strip()
+        except Exception:
+            pass
+
+    if check_inbox_only:
+        print(f"[*] Running standalone Inbox Bounce & Failure Audit for {provider_info['name']}...")
+        prompt_str = f"[?] Enter your email address [{saved_email}]: " if saved_email else "[?] Enter your email address: "
+        sender_email = input(prompt_str).strip() or saved_email
+        if not sender_email:
+            print("[!] Email is required.")
+            sentinel.release()
+            return
+
+        try:
+            with open(last_sender_file, "w", encoding="utf-8") as f:
+                f.write(sender_email)
+        except Exception:
+            pass
+
+        print(f"[*] Note: {provider_info['auth_notes']}")
+        sender_password = getpass.getpass(f"[?] Enter password for {sender_email}: ").strip()
+
+        inbox_auditor = UniversalInboxAuditor(
+            sender_email,
+            sender_password,
+            provider_key=provider_key,
+            custom_host=custom_imap[0] if custom_imap else None,
+            custom_port=custom_imap[1] if custom_imap else 993
+        )
+
+        TerminalUI.animate_pulse("Connecting to IMAP and querying bounce notices", 0.5)
+
+        if not inbox_auditor.connect():
+            print(f"[X] IMAP connection failed for {provider_info['name']}.")
+            sentinel.release()
+            return
+
+        bounces, err = inbox_auditor.audit_and_purge_bounces("standalone_audit")
+        if err:
+            print(f"[!] IMAP error: {err}")
+        else:
+            logged = state.record_bounces_to_unsuccessful_csv(bounces, "standalone_audit")
+            print(f"[✓] Found {len(bounces)} bounce notification(s). Added {logged} to permanent suppression list and purged from Inbox.")
+        inbox_auditor.close()
+        sentinel.release()
+        return
+
+    if not candidates:
+        print("[!] No candidate lead files (*.csv, *.json, *.txt) found in current directory.")
+        print(f"    (Note: '{UNSUCCESSFUL_CSV_NAME}' is automatically excluded from batch dispatches)")
+        sentinel.release()
+        return
+
+    print(f"[*] Discovered {len(candidates)} file(s). Running instant pre-flight viability audit...")
+    print("")
+
+    pending_queue = []
+
+    for f in sorted(candidates):
+        audit = PreflightAuditor.audit_file(f, state)
+        status_tag = "[COMPLETED]" if audit["is_completed"] else "[PENDING]"
+
+        if audit.get("error"):
+            print(f" - {audit['filename']:<32} {status_tag} ERROR: {audit['error']}")
+        else:
+            ready_count = audit['ready']
+            dup_count = audit['duplicates']
+            supp_count = audit['suppressed']
+            warn_count = audit['placeholder_warnings']
+            print(f" - {audit['filename']:<32} {status_tag} Total: {audit['total']:<4} | Ready: {ready_count:<4} | Dups: {dup_count:<3} | Suppressed: {supp_count:<3} | Warns: {warn_count}")
+
+            checkpoint_info = state.checkpoints.get(audit["file_hash"])
+            if checkpoint_info and checkpoint_info.get("status") == "in_progress" and ready_count > 0:
+                print(f"   ↳ [!] RESUME CHECKPOINT: Resuming at next unsent record ({ready_count} remaining).")
+
+            if not audit["is_completed"] and ready_count > 0:
+                pending_queue.append(audit)
+
+    print("")
+    if not pending_queue:
+        print("[✓] All discovered files have already been processed or have no pending leads.")
+        print("    Drop new .csv files into this folder and re-run!")
+        sentinel.release()
+        return
+
+    total_pending_leads = sum(a["ready"] for a in pending_queue)
+    print(f"[*] Queue ready: {len(pending_queue)} pending file(s) with {total_pending_leads} leads to dispatch.")
+
+    if dry_run:
+        print("\n[!] DRY-RUN MODE ACTIVE: No live emails will be dispatched.")
+        first_audit = pending_queue[0]
+        sample = first_audit["ready_records"][0]
+        print(f"    Inspecting sample lead from queue ({first_audit['filename']}):")
+        print(f"    To:      {sample['to']}")
+        print(f"    Subject: {sample['subject']}")
+        print("    Body preview (first 180 chars):")
+        print("    " + sample["body"][:180].replace("\n", "\n    ") + "...")
+        print("\n[✓] Pre-flight audit successful. Ready for live dispatch.")
+        state.log("DRY-RUN_COMPLETED: Successfully audited " + str(total_pending_leads) + " leads.")
+        sentinel.release()
+        return
+
+    # Live Mode Credentials
+    print("-------------------------------------------------------------------")
+    print(f"[*] Setting up credentials for {provider_info['name']}")
+    print(f"    Authentication Note: {provider_info['auth_notes']}")
+    prompt_str = f"[?] Enter your email address [{saved_email}]: " if saved_email else "[?] Enter your email address: "
+    sender_email = input(prompt_str).strip() or saved_email
+
+    if not sender_email:
+        print("[!] Email is required for live dispatch. Exiting.")
+        sentinel.release()
+        return
+
+    try:
+        with open(last_sender_file, "w", encoding="utf-8") as f:
+            f.write(sender_email)
+    except Exception:
+        pass
+
+    sender_password = getpass.getpass(f"[?] Enter password / App Password for {sender_email}: ").strip()
+    if not sender_password:
+        print("[!] Password is required. Exiting.")
+        sentinel.release()
+        return
+
+    # Initialize Universal Dispatcher
+    dispatcher = UniversalOutreachDispatcher(
+        sender_email,
+        sender_password,
+        provider_key=provider_key,
+        custom_host=custom_smtp[0] if custom_smtp else None,
+        custom_port=custom_smtp[1] if custom_smtp else 465,
+        custom_use_ssl=custom_smtp[2] if custom_smtp else True
+    )
+
+    print(f"\n[*] Testing SMTP outbound connection with {provider_info['name']}...")
+    TerminalUI.animate_pulse("Authenticating SMTP credentials", 0.4)
+    if not dispatcher.connect():
+        print(f"[X] SMTP Authentication failed! Please verify credentials or App Password.")
+        sentinel.release()
+        return
+    print(f"[✓] SMTP Authenticated successfully via {dispatcher.active_server}.")
+
+    # Test IMAP if bounce harvesting is enabled
+    if bounce_harvest:
+        print(f"[*] Testing IMAP inbound connection for automatic bounce harvesting...")
+        inbox_auditor = UniversalInboxAuditor(
+            sender_email,
+            sender_password,
+            provider_key=provider_key,
+            custom_host=custom_imap[0] if custom_imap else None,
+            custom_port=custom_imap[1] if custom_imap else 993
+        )
+        if inbox_auditor.connect():
+            print(f"[✓] IMAP Authenticated successfully via {inbox_auditor.active_server}.")
+            inbox_auditor.close()
+        else:
+            print("[!] Warning: IMAP connection could not be verified; bounce harvesting will retry after batch completion.")
+
+    sends_session = 0
+    try:
+        for audit in pending_queue:
+            filename = audit["filename"]
+            file_hash = audit["file_hash"]
+            records = audit["ready_records"]
+            total_file_records = audit["total"]
+
+            print(f"\n===================================================================")
+            print(f">>> STARTING BATCH: {filename} ({len(records)} leads remaining) <<<")
+            print(f"===================================================================")
+            state.log(f"BATCH_START: {filename} (Hash: {file_hash[:12]})")
+
+            for idx, r in enumerate(records, start=1):
+                email_addr = r["to"]
+                subject = r["subject"]
+                body = r["body"]
+                original_row_idx = r.get("row_idx", idx)
+
+                # 1. Real-time suppression check
+                if state.is_recipient_suppressed(email_addr):
+                    print(f"[{idx}/{len(records)}] Skipping permanently suppressed recipient: {email_addr}")
+                    continue
+
+                # 2. Real-time duplicate check
+                if state.is_recipient_sent(email_addr):
+                    print(f"[{idx}/{len(records)}] Skipping already-sent recipient: {email_addr}")
+                    continue
+
+                print(f"[{idx}/{len(records)}] Dispatching to: {email_addr} | {subject[:35]}...")
+                success, err = dispatcher.dispatch_email(email_addr, subject, body)
+
+                if success:
+                    state.record_success_fast(email_addr, subject, file_hash, filename, original_row_idx, total_file_records)
+                    sends_session += 1
+                else:
+                    state.record_failure(email_addr, err, filename)
+                    print(f"    [!] Failed sending to {email_addr}: {err}")
+
+                # Flush periodic JSON snapshot every 5 sends for instant checkpoint resilience
+                if sends_session % 5 == 0:
+                    state.flush_snapshots(file_hash, filename, original_row_idx, total_file_records, "in_progress")
+
+                # Anti-Bot Humanized Gaussian Pacing
+                if idx < len(records):
+                    if sends_session > 0 and sends_session % pacing["pause_every"] == 0:
+                        pause_sec = pacing["pause_duration"]
+                        print(f"[*] Micro-pause breather ({pause_sec}s) to maintain high mailbox sender reputation...")
+                        time.sleep(pause_sec)
+                    else:
+                        mean_delay = (pacing["min_delay"] + pacing["max_delay"]) / 2.0
+                        std_dev = (pacing["max_delay"] - pacing["min_delay"]) / 6.0
+                        delay = max(pacing["min_delay"], min(pacing["max_delay"], random.gauss(mean_delay, std_dev)))
+                        print(f"    Pacing: {delay:.1f}s...")
+                        time.sleep(delay)
+
+            # Finalize batch completion
+            state.mark_file_status(file_hash, filename, total_file_records, "completed")
+            state.flush_snapshots(file_hash, filename, total_file_records, total_file_records, "completed")
+            print(f"\n[✓] Batch Completed: {filename} ({len(records)} dispatches attempted)")
+
+            # Post-Batch Inbox Bounce Harvesting & Auto-Clean
+            if bounce_harvest:
+                print(f"\n[*] Scanning Inbox for bounce notifications from {filename}...")
+                time.sleep(4)
+                inbox_auditor = UniversalInboxAuditor(
+                    sender_email,
+                    sender_password,
+                    provider_key=provider_key,
+                    custom_host=custom_imap[0] if custom_imap else None,
+                    custom_port=custom_imap[1] if custom_imap else 993
+                )
+                bounces, err = inbox_auditor.audit_and_purge_bounces(filename)
+
+                if err:
+                    print(f"[!] IMAP warning: Could not scan inbox ({err}). Continuing to next batch.")
+                elif bounces:
+                    new_logged = state.record_bounces_to_unsuccessful_csv(bounces, filename)
+                    print(f"[✓] Harvested {len(bounces)} bounce notification(s).")
+                    print(f"    -> Added {new_logged} record(s) to '{UNSUCCESSFUL_CSV_NAME}' and permanent suppression list")
+                    print(f"    -> Deleted bounce notification emails from your Inbox automatically!")
+                else:
+                    print(f"[✓] Inbox scan clean: No bounce notifications found for this batch.")
+                inbox_auditor.close()
+
+    except KeyboardInterrupt:
+        print("\n\n[!] Operation paused by user (Ctrl+C).")
+        print("[*] Crash-proof state saved in .outreach_state/.")
+        print("[*] Re-running will resume at the exact next pending record.")
+    finally:
+        dispatcher.close()
+        sentinel.release()
+        print(f"\n[✓] Outreach session ended. Total dispatched this run: {sends_session}")
+        print(f"[*] Lifetime sent history: {len(state.sent_recipients)} recipients logged.")
+        print(f"[*] Persistent suppression list: {len(state.suppression_list)} permanently blocked recipients.")
+
+
+if __name__ == "__main__":
+    # 0. ASABCore Brand Integrity & Anti-Tamper Verification
+    BrandIntegrityGuard.verify_runtime_integrity()
+
+    # CLI Update Check Flags
+    if "--check-update" in sys.argv:
+        print(f"[*] Checking GitHub Releases for {DEFAULT_GITHUB_REPO}...")
+        up_data = GitHubAutoUpdater.check_for_updates(timeout=4.0)
+        if up_data.get("update_available"):
+            print(f"[!] Update available: v{up_data['latest_version']} (Current: v{CURRENT_VERSION})")
+            print(f"Release: {up_data['release_name']}")
+            print(f"Published: {up_data['published_at']}")
+            print("\nChangelog:")
+            print(up_data['changelog'])
+        elif up_data.get("status") == "success":
+            print(f"[✓] You are running the latest version: v{CURRENT_VERSION}")
+        else:
+            print(f"[*] Update status: {up_data.get('message', 'Up to date')}")
+        sys.exit(0)
+
+    if "--update" in sys.argv:
+        print(f"[*] Querying latest release for {DEFAULT_GITHUB_REPO}...")
+        up_data = GitHubAutoUpdater.check_for_updates(timeout=4.0)
+        if up_data.get("update_available"):
+            GitHubAutoUpdater.apply_update(up_data["download_url"], tag_name=up_data.get("tag_name"))
+        elif up_data.get("status") == "success":
+            print(f"[✓] Already up to date: v{CURRENT_VERSION}")
+        else:
+            print(f"[*] Cannot perform auto-update: {up_data.get('message', 'No update available')}")
+        sys.exit(0)
+
+    has_flags = any(arg.startswith("-") for arg in sys.argv[1:])
+    force_interactive = "--interactive" in sys.argv or "-i" in sys.argv
+    force_non_interactive = "--non-interactive" in sys.argv or "--batch" in sys.argv
+
+    # Discover candidate files
+    temp_state = HiddenStateManager()
+    discovered_files = []
+    for ext in ["*.csv", "*.json", "*.txt"]:
+        for f in glob.glob(ext):
+            b = os.path.basename(f).lower()
+            if "unsuccessful" in b or "bounce" in b or "suppression" in b or b in ["sent_history.json", "leads_sample.csv"]:
+                continue
+            discovered_files.append(f)
+    discovered_files.sort()
+
+    # Launch interactive wizard by default if in terminal and not forced non-interactive
+    if (not has_flags or force_interactive) and not force_non_interactive and sys.stdin.isatty():
+        wizard = InteractiveConfigWizard(temp_state, discovered_files)
+        config = wizard.run_wizard()
+
+        run_autonomous_outreach(
+            dry_run=(config["mode"] == "dry_run"),
+            speed_mode=config["speed_mode"],
+            custom_delay=config["custom_delay"],
+            check_inbox_only=(config["mode"] == "inbox_only"),
+            provider_key=config["provider_key"],
+            target_file=config["target_file"],
+            bounce_harvest=config["bounce_harvest"],
+            custom_smtp=config.get("custom_smtp"),
+            custom_imap=config.get("custom_imap")
+        )
+    else:
+        # CLI headless mode parsing
+        is_dry_run = "--dry-run" in sys.argv or "-d" in sys.argv
+        is_inbox_only = "--check-inbox" in sys.argv or "--check-bounces" in sys.argv
+        selected_speed = "balanced"
+        custom_delays = None
+        selected_provider = "godaddy_titan"
+        chosen_file = None
+        harvest_enabled = "--no-bounce-harvest" not in sys.argv
+
+        for arg in sys.argv:
+            if arg.startswith("--speed="):
+                selected_speed = arg.split("=")[1].lower()
+            elif arg in ["--turbo", "-t"]:
+                selected_speed = "turbo"
+            elif arg in ["--fast", "-f"]:
+                selected_speed = "fast"
+            elif arg in ["--safe", "-s"]:
+                selected_speed = "safe"
+            elif arg.startswith("--provider="):
+                selected_provider = arg.split("=")[1].lower()
+            elif arg.startswith("--file="):
+                chosen_file = arg.split("=")[1]
+            elif arg.startswith("--delay="):
+                try:
+                    parts = arg.split("=")[1].split(",")
+                    custom_delays = (float(parts[0]), float(parts[1]))
+                except Exception:
+                    pass
+
+        run_autonomous_outreach(
+            dry_run=is_dry_run,
+            speed_mode=selected_speed,
+            custom_delay=custom_delays,
+            check_inbox_only=is_inbox_only,
+            provider_key=selected_provider,
+            target_file=chosen_file,
+            bounce_harvest=harvest_enabled
+        )
