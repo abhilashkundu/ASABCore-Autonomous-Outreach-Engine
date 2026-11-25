@@ -108,6 +108,56 @@ Or simply press `[U]` in the interactive pre-flight review screen.
 
 ---
 
+## 📂 Supported Lead Data Formats & Samples
+
+The engine auto-detects your file extension and parses recipients, subjects, and personalized bodies. You can find ready-to-use sample files in the [`examples/`](examples/) directory:
+
+### 1. CSV Format (`.csv`) &mdash; [View Sample](examples/leads_sample.csv)
+Columns required: `to` (or `email`), `subject`, `body`:
+```csv
+to,subject,body
+alex@example.com,"Industrial Safety 3D Simulation","Hi Alex,
+
+Following up on your automation thesis..."
+sarah@example.com,"Plant Floor SOP Modernization","Hi Sarah,
+
+ASABCore enables interactive 3D standard operating procedures..."
+```
+
+### 2. JSON Format (`.json`) &mdash; [View Sample](examples/leads_sample.json)
+Array of lead objects:
+```json
+[
+  {
+    "to": "alex@example.com",
+    "subject": "Industrial Safety 3D Simulation",
+    "body": "Hi Alex,\n\nFollowing up on your automation thesis..."
+  }
+]
+```
+
+### 3. Plain Text Format (`.txt`) &mdash; [View Sample](examples/leads_sample.txt)
+Delimited blocks separated by `==========`:
+```text
+TO: alex@example.com
+SUBJECT: Industrial Safety 3D Simulation
+BODY:
+Hi Alex,
+
+Following up on your automation thesis...
+
+==========
+
+TO: sarah@example.com
+SUBJECT: Plant Floor SOP Modernization
+BODY:
+Hi Sarah,
+
+ASABCore enables interactive 3D standard operating procedures...
+```
+
+---
+
 ## 🔄 How the Free GitHub Auto-Updater Works
 
 The engine uses GitHub's public REST API (`https://api.github.com/repos/abhilashkundu/ASABCore-Autonomous-Outreach-Engine/releases/latest`) to check for updates:
