@@ -1,17 +1,32 @@
 [
   {
+    "name": "Alex Rivers",
+    "company": "Heavy Industry Ventures",
+    "role": "General Partner",
     "to": "alex.rivers@heavyindustry-ventures.example.com",
     "subject": "Industrial Safety Innovation & 3D Simulation",
-    "body": "Hi Alex,\n\nFollowing up on Heavy Industry Ventures' focus on plant automation, ASABCore provides a zero-headset browser simulation platform for procedural safety training.\n\nWould you be open to a brief 10-minute walkthrough next week?\n\nBest regards,\nAbhilash"
+    "body": "Hi Alex,\n\nFollowing up on Heavy Industry Ventures focus on plant automation, ASABCore provides a zero-headset browser simulation platform for procedural safety training.\n\nWould you be open to a brief 10-minute walkthrough next week?\n\nBest regards,\nAbhilash",
+    "tier": "Tier 1 VC",
+    "location": "San Francisco, CA"
   },
   {
+    "name": "Sarah Chen",
+    "company": "Global Manufacturing Lab",
+    "role": "VP Engineering",
     "to": "sarah.chen@globalmanufacturing-lab.example.com",
     "subject": "Plant Floor SOP Modernization for Engineering Teams",
-    "body": "Hi Sarah,\n\nI noticed Global Manufacturing Lab's work in digital twins and worker safety. ASABCore enables operations teams to author interactive 3D standard operating procedures that run in any browser with zero client installs.\n\nHappy to share an interactive walkthrough if this aligns with your roadmap.\n\nBest regards,\nAbhilash"
+    "body": "Hi Sarah,\n\nI noticed Global Manufacturing Lab work in digital twins and worker safety. ASABCore enables operations teams to author interactive 3D standard operating procedures that run in any browser with zero client installs.\n\nHappy to share an interactive walkthrough if this aligns with your roadmap.\n\nBest regards,\nAbhilash",
+    "tier": "Corporate Innovation",
+    "location": "Munich, Germany"
   },
   {
+    "name": "Marcus Vance",
+    "company": "Offshore EPC Partners",
+    "role": "Director of Operational Safety",
     "to": "marcus.vance@offshore-epc-partners.example.com",
     "subject": "Interactive 3D Safety Simulations for Field Operators",
-    "body": "Hi Marcus,\n\nTraditional PDF manuals and classroom modules struggle to prepare field operators for high-consequence industrial procedures. ASABCore delivers immersive, browser-accessible 3D plant walk-throughs.\n\nLet me know if you have 10 minutes this week to take a look.\n\nBest regards,\nAbhilash"
+    "body": "Hi Marcus,\n\nTraditional PDF manuals and classroom modules struggle to prepare field operators for high-consequence industrial procedures. ASABCore delivers immersive, browser-accessible 3D plant walk-throughs.\n\nLet me know if you have 10 minutes this week to take a look.\n\nBest regards,\nAbhilash",
+    "tier": "Enterprise EPC",
+    "location": "Houston, TX"
   }
 ]
