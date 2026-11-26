@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ASABCore Universal Outreach Engine (v5.1 - Universal All-in-One Edition)
+ASABCore Universal Outreach Engine (v5.2 - Universal All-in-One Edition)
 =========================================================================
 Enterprise-grade, anti-bot email automation engine with interactive setup wizard,
 universal email provider support (Titan/GoDaddy, Microsoft 365, Google Workspace,
@@ -9,7 +9,10 @@ health auditor (scoring out of 100), automated best-setting recommendations,
 instant revert-and-fix controls, batched IMAP bounce harvesting, and sub-millisecond
 in-memory state management.
 
-Key Innovations in v5.1:
+Key Innovations in v5.2:
+1. Smart Lead Column Isolation & Dynamic Metadata Preservation (CSV/JSON/TXT)
+2. Safe Non-Destructive Template Replacement for any custom metadata fields ({name}, {company}, etc.)
+3. Enriched JSONL Transaction Journals, Sent History & Bounce Reports with CRM tags
 1. Free GitHub Auto-Updater & Version Manager:
    - Native update detection querying the free public GitHub Releases API on launch or via menu ([U]).
    - Pulls release changelogs and version notes directly into the terminal.
@@ -50,7 +53,7 @@ Key Innovations in v5.1:
 7. macOS Anti-Sleep Sentinel:
    - Native 'caffeinate' maintains background execution whether plugged in or on battery.
 
-Author: ASABCore Executive Team (COO Edition v5.1 - GitHub Auto-Updater & Anti-Tamper Sentinel)
+Author: ASABCore Executive Team (COO Edition v5.2 - Smart Column Isolation & Metadata Preservation)
 """
 
 import os
@@ -78,7 +81,7 @@ from email.mime.multipart import MIMEMultipart
 from email.utils import formatdate, make_msgid
 
 # --- VERSION & BRAND ANCHORS ---
-CURRENT_VERSION = "5.1.0"
+CURRENT_VERSION = "5.2.0"
 DEFAULT_GITHUB_REPO = "abhilashkundu/ASABCore-Autonomous-Outreach-Engine"
 OFFICIAL_REPO_URL = f"https://github.com/{DEFAULT_GITHUB_REPO}"
 BRAND_NAME = "ASABCore"
@@ -286,7 +289,7 @@ RE_BOUNCE_REASON = re.compile(r'Reason:\s*(.*?)(?=\n\s*(?:Subject:|To:|Sending M
 RE_BOUNCE_DIAG = re.compile(r'Diagnostic-Code:\s*(.+)', re.IGNORECASE)
 
 class MacSleepSentinel:
-    """Keeps macOS awake indefinitely on battery or plugged in using native caffeinate."""
+    """Keeps macOS awake indefinitely using native caffeinate power assertions (clamshell & lid-down ready)."""
 
     def __init__(self):
         self.process = None
@@ -295,12 +298,17 @@ class MacSleepSentinel:
         if sys.platform == "darwin" and shutil.which("caffeinate"):
             try:
                 pid = str(os.getpid())
+                # -d: prevent display sleep
+                # -i: prevent idle system sleep
+                # -m: prevent disk idle sleep
+                # -s: prevent system sleep on AC power (clamshell mode supported)
+                # -u: declare user activity assertion
                 self.process = subprocess.Popen(
-                    ["caffeinate", "-dims", "-w", pid],
+                    ["caffeinate", "-dimsu", "-w", pid],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL
                 )
-                print("[*] macOS Anti-Sleep Sentinel: ACTIVE (System will stay awake)")
+                print("[*] macOS Anti-Sleep Sentinel: ACTIVE (Lid-down / Clamshell supported with AC power)")
             except Exception as e:
                 print(f"[!] Warning: Could not engage macOS caffeinate: {e}")
 
@@ -390,7 +398,8 @@ class HiddenStateManager:
                                     "timestamp": entry.get("timestamp", time.strftime("%Y-%m-%d %H:%M:%S")),
                                     "subject": entry.get("subject", ""),
                                     "file_hash": entry.get("file_hash", ""),
-                                    "source_file": entry.get("source_file", "")
+                                    "source_file": entry.get("source_file", ""),
+                                    "metadata": entry.get("metadata", {})
                                 }
                                 self.sent_recipients_set.add(email_clean)
                                 replayed += 1
@@ -568,10 +577,11 @@ class HiddenStateManager:
         self._atomic_save_json(self.suppression_list_path, self.suppression_list)
         self.log(f"SUPPRESSION_ADD: {clean} permanently suppressed ({reason})")
 
-    def record_success_fast(self, email_addr, subject, file_hash, filename, current_idx, total_records):
+    def record_success_fast(self, email_addr, subject, file_hash, filename, current_idx, total_records, metadata=None):
         """Fast dispatch logger: Instant in-memory update + append-only journal (<0.1ms)."""
         clean = email_addr.strip().lower()
         now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+        meta = metadata if isinstance(metadata, dict) else {}
         entry = {
             "email": clean,
             "timestamp": now_str,
@@ -579,32 +589,46 @@ class HiddenStateManager:
             "file_hash": file_hash,
             "source_file": os.path.basename(filename),
             "idx": current_idx,
-            "total": total_records
+            "total": total_records,
+            "metadata": meta
         }
         self.sent_recipients[clean] = {
             "timestamp": now_str,
             "subject": subject,
             "file_hash": file_hash,
-            "source_file": os.path.basename(filename)
+            "source_file": os.path.basename(filename),
+            "metadata": meta
         }
         self.sent_recipients_set.add(clean)
         self._append_journal(entry)
-        self.log(f"DISPATCH_SUCCESS: {clean} | Subject: {subject[:40]}")
+        meta_tag = ""
+        if meta:
+            summary_items = [f"{k}={v}" for k, v in meta.items() if str(v).strip()][:3]
+            if summary_items:
+                meta_tag = f" | [{', '.join(summary_items)}]"
+        self.log(f"DISPATCH_SUCCESS: {clean} | Subject: {subject[:40]}{meta_tag}")
 
     def flush_snapshots(self, file_hash, filename, current_idx, total_records, status="in_progress"):
         """Flushes consolidated JSON snapshots to disk periodically or at batch boundaries."""
         self._atomic_save_json(self.sent_recipients_path, self.sent_recipients)
         self.update_checkpoint(file_hash, filename, current_idx, total_records, status)
 
-    def record_failure(self, email_addr, error, filename):
+    def record_failure(self, email_addr, error, filename, metadata=None):
         clean = email_addr.strip().lower()
+        meta = metadata if isinstance(metadata, dict) else {}
         self.failed_recipients[clean] = {
             "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
             "error": str(error),
-            "source_file": os.path.basename(filename)
+            "source_file": os.path.basename(filename),
+            "metadata": meta
         }
         self._atomic_save_json(self.failed_recipients_path, self.failed_recipients)
-        self.log(f"DISPATCH_FAILURE: {clean} | Error: {error}")
+        meta_tag = ""
+        if meta:
+            summary_items = [f"{k}={v}" for k, v in meta.items() if str(v).strip()][:3]
+            if summary_items:
+                meta_tag = f" | [{', '.join(summary_items)}]"
+        self.log(f"DISPATCH_FAILURE: {clean} | Error: {error}{meta_tag}")
 
     def record_bounces_to_unsuccessful_csv(self, bounces, current_source_file=""):
         """Appends bounced leads to unsuccessful.csv and suppresses them permanently."""
@@ -635,12 +659,15 @@ class HiddenStateManager:
                     source = current_source_file or b.get("source_file", "unknown")
                     bounce_date = b.get("date", time.strftime("%Y-%m-%d %H:%M:%S"))
 
+                    lead_meta = self.sent_recipients.get(r_clean, {}).get("metadata", {})
+                    meta_str = "; ".join(f"{k}={v}" for k, v in lead_meta.items()) if lead_meta else ""
                     new_entries.append({
                         "failed_recipient": r_clean,
                         "subject": b.get("subject", "Unknown"),
                         "reason": reason,
                         "bounce_date": bounce_date,
-                        "source_file": source
+                        "source_file": source,
+                        "metadata": meta_str
                     })
 
                     # Permanently suppress
@@ -655,9 +682,9 @@ class HiddenStateManager:
 
         if new_entries:
             mode = "a" if file_exists else "w"
-            fieldnames = ["failed_recipient", "subject", "reason", "bounce_date", "source_file"]
+            fieldnames = ["failed_recipient", "subject", "reason", "bounce_date", "source_file", "metadata"]
             with open(self.unsuccessful_csv_path, mode, newline="", encoding="utf-8") as f:
-                writer = csv.DictWriter(f, fieldnames=fieldnames)
+                writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
                 if not file_exists:
                     writer.writeheader()
                 for entry in new_entries:
@@ -674,7 +701,30 @@ class HiddenStateManager:
 
 
 class SeedDataLoader:
-    """High-speed parser for CSV, JSON, or TXT lead files into normalized message payloads."""
+    """High-speed parser for CSV, JSON, or TXT lead files into normalized message payloads.
+
+    Smart Column Isolation:
+    Automatically isolates recipient ('to'/'email'), 'subject', and 'body' for email
+    transmission, while extracting any extraneous columns/fields (e.g., name, company,
+    role, notes, linkedin) into an isolated 'metadata' dictionary. This metadata is
+    preserved for history, journal tracking, and optional template token replacement
+    without corrupting SMTP headers.
+    """
+
+    RECIPIENT_ALIASES = [
+        "to", "email", "recipient", "recipient_email", "email_address",
+        "target_email", "contact_email", "mail", "lead_email", "emailaddress"
+    ]
+    SUBJECT_ALIASES = [
+        "subject", "title", "subject_line", "email_subject", "headline", "topic"
+    ]
+    BODY_ALIASES = [
+        "body", "message", "content", "email_body", "message_body", "pitch", "text", "mail_body"
+    ]
+
+    @staticmethod
+    def _normalize_key(k):
+        return re.sub(r"[^a-z0-9]", "", str(k).lower().strip())
 
     @staticmethod
     def load(file_path):
@@ -694,23 +744,56 @@ class SeedDataLoader:
     @staticmethod
     def _load_csv(file_path):
         messages = []
+        delimiter = "	" if file_path.lower().endswith(".tsv") else ","
         with open(file_path, "r", encoding="utf-8-sig") as f:
-            reader = csv.DictReader(f)
-            fieldnames = [fn.lower().strip() for fn in (reader.fieldnames or [])]
+            reader = csv.DictReader(f, delimiter=delimiter)
+            raw_fieldnames = reader.fieldnames or []
 
-            to_key = next((fn for fn in (reader.fieldnames or []) if fn.lower().strip() in ["to", "email", "recipient"]), None)
-            subj_key = next((fn for fn in (reader.fieldnames or []) if fn.lower().strip() in ["subject", "title"]), None)
-            body_key = next((fn for fn in (reader.fieldnames or []) if fn.lower().strip() in ["body", "message", "content"]), None)
+            # Map raw column names to normalized aliases
+            to_key = next((fn for fn in raw_fieldnames if SeedDataLoader._normalize_key(fn) in [SeedDataLoader._normalize_key(a) for a in SeedDataLoader.RECIPIENT_ALIASES]), None)
+            subj_key = next((fn for fn in raw_fieldnames if SeedDataLoader._normalize_key(fn) in [SeedDataLoader._normalize_key(a) for a in SeedDataLoader.SUBJECT_ALIASES]), None)
+            body_key = next((fn for fn in raw_fieldnames if SeedDataLoader._normalize_key(fn) in [SeedDataLoader._normalize_key(a) for a in SeedDataLoader.BODY_ALIASES]), None)
 
             if not to_key or not subj_key or not body_key:
-                raise ValueError(f"Missing mandatory columns: 'to', 'subject', 'body'. Found: {reader.fieldnames}")
+                raise ValueError(
+                    f"Missing mandatory outreach columns in {os.path.basename(file_path)}. "
+                    f"Need recipient (to/email), subject, and body. Found columns: {raw_fieldnames}"
+                )
+
+            # Identify any extra metadata columns
+            reserved_keys = {to_key, subj_key, body_key}
+            extra_keys = [k for k in raw_fieldnames if k not in reserved_keys]
 
             for idx, row in enumerate(reader, start=1):
                 to_val = (row.get(to_key) or "").strip()
                 subj_val = (row.get(subj_key) or "").strip()
                 body_val = (row.get(body_key) or "").strip()
-                if to_val and subj_val and body_val:
-                    messages.append({"to": to_val, "subject": subj_val, "body": body_val, "row_idx": idx})
+
+                # Extract extra data into metadata dict
+                metadata = {}
+                for k in extra_keys:
+                    val = row.get(k)
+                    if val is not None:
+                        metadata[k.strip()] = val.strip() if isinstance(val, str) else val
+
+                # Safe template token replacement if placeholders like {name} or {company} exist
+                final_subj = subj_val
+                final_body = body_val
+                for mk, mv in metadata.items():
+                    val_str = str(mv).strip()
+                    if val_str:
+                        pattern = re.compile(r"\{" + re.escape(mk) + r"\}", re.IGNORECASE)
+                        final_subj = pattern.sub(val_str, final_subj)
+                        final_body = pattern.sub(val_str, final_body)
+
+                if to_val and final_subj and final_body:
+                    messages.append({
+                        "to": to_val,
+                        "subject": final_subj,
+                        "body": final_body,
+                        "row_idx": idx,
+                        "metadata": metadata
+                    })
         return messages
 
     @staticmethod
@@ -723,13 +806,38 @@ class SeedDataLoader:
         for idx, item in enumerate(data, start=1):
             if not isinstance(item, dict):
                 continue
-            to_val = (item.get("to") or item.get("email") or item.get("recipient") or "").strip()
-            subj_val = (item.get("subject") or "").strip()
-            body_val = (item.get("body") or "").strip()
-            if to_val and subj_val and body_val:
-                messages.append({"to": to_val, "subject": subj_val, "body": body_val, "row_idx": idx})
+
+            to_key = next((k for k in item.keys() if SeedDataLoader._normalize_key(k) in [SeedDataLoader._normalize_key(a) for a in SeedDataLoader.RECIPIENT_ALIASES]), None)
+            subj_key = next((k for k in item.keys() if SeedDataLoader._normalize_key(k) in [SeedDataLoader._normalize_key(a) for a in SeedDataLoader.SUBJECT_ALIASES]), None)
+            body_key = next((k for k in item.keys() if SeedDataLoader._normalize_key(k) in [SeedDataLoader._normalize_key(a) for a in SeedDataLoader.BODY_ALIASES]), None)
+
+            to_val = (str(item.get(to_key) or "")).strip() if to_key else ""
+            subj_val = (str(item.get(subj_key) or "")).strip() if subj_key else ""
+            body_val = (str(item.get(body_key) or "")).strip() if body_key else ""
+
+            reserved = {to_key, subj_key, body_key}
+            metadata = {k: v for k, v in item.items() if k not in reserved and v is not None}
+
+            final_subj = subj_val
+            final_body = body_val
+            for mk, mv in metadata.items():
+                val_str = str(mv).strip()
+                if val_str:
+                    pattern = re.compile(r"\{" + re.escape(str(mk)) + r"\}", re.IGNORECASE)
+                    final_subj = pattern.sub(val_str, final_subj)
+                    final_body = pattern.sub(val_str, final_body)
+
+            if to_val and final_subj and final_body:
+                messages.append({
+                    "to": to_val,
+                    "subject": final_subj,
+                    "body": final_body,
+                    "row_idx": idx,
+                    "metadata": metadata
+                })
         return messages
 
+    @staticmethod
     @staticmethod
     def _load_txt(file_path):
         with open(file_path, "r", encoding="utf-8") as f:
@@ -739,15 +847,37 @@ class SeedDataLoader:
         for idx, block in enumerate(blocks, start=1):
             if not block.strip():
                 continue
-            to_match = re.search(r"^TO:\s*(.+)$", block, re.MULTILINE | re.IGNORECASE)
-            subj_match = re.search(r"^SUBJECT:\s*(.+)$", block, re.MULTILINE | re.IGNORECASE)
-            body_match = re.search(r"BODY:\s*\n(.*)", block, re.DOTALL | re.IGNORECASE)
+            to_match = re.search(r"^(?:TO|EMAIL|RECIPIENT):\s*(.+)$", block, re.MULTILINE | re.IGNORECASE)
+            subj_match = re.search(r"^(?:SUBJECT|TITLE):\s*(.+)$", block, re.MULTILINE | re.IGNORECASE)
+            body_match = re.search(r"(?:BODY|MESSAGE|CONTENT):\s*\n(.*)", block, re.DOTALL | re.IGNORECASE)
+
+            metadata = {}
+            header_lines = re.findall(r"^([A-Za-z0-9_\-]+):\s*(.+)$", block, re.MULTILINE)
+            for hk, hv in header_lines:
+                norm_hk = hk.upper().strip()
+                if norm_hk not in ["TO", "EMAIL", "RECIPIENT", "SUBJECT", "TITLE", "BODY", "MESSAGE", "CONTENT"]:
+                    metadata[hk.strip()] = hv.strip()
+
             if to_match and subj_match and body_match:
+                to_val = to_match.group(1).strip()
+                subj_val = subj_match.group(1).strip()
+                body_val = body_match.group(1).strip()
+
+                final_subj = subj_val
+                final_body = body_val
+                for mk, mv in metadata.items():
+                    val_str = str(mv).strip()
+                    if val_str:
+                        pattern = re.compile(r"\{" + re.escape(str(mk)) + r"\}", re.IGNORECASE)
+                        final_subj = pattern.sub(val_str, final_subj)
+                        final_body = pattern.sub(val_str, final_body)
+
                 messages.append({
-                    "to": to_match.group(1).strip(),
-                    "subject": subj_match.group(1).strip(),
-                    "body": body_match.group(1).strip(),
-                    "row_idx": idx
+                    "to": to_val,
+                    "subject": final_subj,
+                    "body": final_body,
+                    "row_idx": idx,
+                    "metadata": metadata
                 })
         return messages
 
@@ -785,6 +915,7 @@ class PreflightAuditor:
         syntax_invalid = []
         placeholder_warnings = []
 
+        extra_fields_set = set()
         for r in records:
             email_addr = r["to"].strip().lower()
             if not EMAIL_REGEX.match(email_addr):
@@ -801,6 +932,9 @@ class PreflightAuditor:
             if PLACEHOLDER_REGEX.search(r["subject"]) or PLACEHOLDER_REGEX.search(r["body"]):
                 placeholder_warnings.append(r)
 
+            if r.get("metadata"):
+                extra_fields_set.update(r["metadata"].keys())
+
             ready.append(r)
 
         return {
@@ -814,6 +948,7 @@ class PreflightAuditor:
             "suppressed": len(suppressed),
             "syntax_invalid": len(syntax_invalid),
             "placeholder_warnings": len(placeholder_warnings),
+            "extra_fields": sorted(list(extra_fields_set)),
             "records": records,
             "ready_records": ready
         }
@@ -2241,6 +2376,9 @@ def run_autonomous_outreach(
         print(f"    Inspecting sample lead from queue ({first_audit['filename']}):")
         print(f"    To:      {sample['to']}")
         print(f"    Subject: {sample['subject']}")
+        if sample.get("metadata"):
+            meta_str = ", ".join(f"{k}: {v}" for k, v in list(sample["metadata"].items())[:5])
+            print(f"    Metadata (Preserved): {meta_str}")
         print("    Body preview (first 180 chars):")
         print("    " + sample["body"][:180].replace("\n", "\n    ") + "...")
         print("\n[✓] Pre-flight audit successful. Ready for live dispatch.")
@@ -2335,14 +2473,21 @@ def run_autonomous_outreach(
                     print(f"[{idx}/{len(records)}] Skipping already-sent recipient: {email_addr}")
                     continue
 
-                print(f"[{idx}/{len(records)}] Dispatching to: {email_addr} | {subject[:35]}...")
+                metadata = r.get("metadata", {})
+                meta_badge = ""
+                if metadata:
+                    lead_label = metadata.get("company") or metadata.get("name") or metadata.get("firm") or metadata.get("role")
+                    if lead_label:
+                        meta_badge = f" [{lead_label}]"
+
+                print(f"[{idx}/{len(records)}] Dispatching to: {email_addr}{meta_badge} | {subject[:35]}...")
                 success, err = dispatcher.dispatch_email(email_addr, subject, body)
 
                 if success:
-                    state.record_success_fast(email_addr, subject, file_hash, filename, original_row_idx, total_file_records)
+                    state.record_success_fast(email_addr, subject, file_hash, filename, original_row_idx, total_file_records, metadata=metadata)
                     sends_session += 1
                 else:
-                    state.record_failure(email_addr, err, filename)
+                    state.record_failure(email_addr, err, filename, metadata=metadata)
                     print(f"    [!] Failed sending to {email_addr}: {err}")
 
                 # Flush periodic JSON snapshot every 5 sends for instant checkpoint resilience
