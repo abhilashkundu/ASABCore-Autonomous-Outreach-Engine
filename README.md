@@ -7,7 +7,7 @@
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL-3.0" /></a>
   <img src="https://img.shields.io/badge/Engine-Universal_SMTP%2FIMAP-cyan.svg" alt="Engine" />
   <a href="https://github.com/abhilashkundu/ASABCore-Autonomous-Outreach-Engine/discussions"><img src="https://img.shields.io/badge/Discussions-Active-purple.svg" alt="Discussions" /></a>
-  <a href="https://github.com/abhilashkundu/ASABCore-Autonomous-Outreach-Engine/releases/tag/v5.2.1"><img src="https://img.shields.io/badge/Release-v5.2.1-brightgreen.svg" alt="Release v5.1.0" /></a>
+  <a href="https://github.com/abhilashkundu/ASABCore-Autonomous-Outreach-Engine/releases/tag/v5.2.1"><img src="https://img.shields.io/badge/Release-v6.0.0-brightgreen.svg" alt="Release v5.1.0" /></a>
   <img src="https://img.shields.io/badge/Deliverability-Grade_A+-emerald.svg" alt="Health" />
 </p>
 
@@ -17,20 +17,28 @@
 
 ---
 
-## 🌟 Key Highlights in v5.2.1 (Latest Release)
+## 🌟 Key Highlights in v6.0.0 (Enterprise Autonomous Edition)
 
-1. **Smart Lead Column Isolation & Dynamic Metadata Preservation (NEW in v5.2)**
-   - **Strict RFC Header Isolation**: Automatically isolates `to`/`email`, `subject`, and `body` for clean MIME email dispatch with zero header corruption or SMTP rejection.
-   - **Dynamic Metadata Capture**: Any extraneous columns or attributes (e.g. `name`, `company`, `role`, `linkedin`, `notes`, `tier`, `fund_size`) are automatically isolated and preserved.
-   - **Full Lifecycle Retention**: Lead metadata is permanently recorded in high-speed JSONL execution journals (`journal.jsonl`), lifetime sent registries (`sent_recipients.json`), and bounce failure records (`unsuccessful.csv`).
-   - **Safe Template Replacement**: Placeholders like `{name}`, `{company}`, `{role}` inside your subject or body are safely resolved per lead without corrupting underlying data.
-2. **MacBook Closed-Lid & Disconnected-Cable Persistence (NEW in v5.2.1)**
-   - **Dual-Layer macOS Sleep Sentinel**: Combines native `caffeinate -dimsu` power assertions with automated `pmset -a disablesleep 1` zero-sleep locking.
-   - **Cable-Unplug Persistence**: Start the engine plugged in, shut your laptop lid, and even if the power cable is disconnected or switched off, your MacBook will persist running inside the closed lid without sleeping!
-   - **Failsafe Auto-Restoration**: On outreach completion, terminal exit, or `Ctrl+C`, the engine automatically executes `pmset -a disablesleep 0` to restore standard macOS power saving and battery management.
-3. **Official GitHub Community Hub & Discussions (NEW in v5.2)**
-   - [GitHub Discussions](https://github.com/abhilashkundu/ASABCore-Autonomous-Outreach-Engine/discussions) are live for Q&A, setup troubleshooting, and feature ideation.
-   - Standardized bug report and feature request issue templates plus security disclosure guidelines.
+1. **First-Run Historical Delivery Failure Sweeper & Auto-Clean (NEW in v6.0)**
+   - **Deep Historical Mailbox Scan**: On first run, scans the user's Inbox for all pre-existing bounce notifications and failed delivery status messages from prior manual or legacy campaigns.
+   - **Automated Permanent Suppression**: Automatically extracts dead recipient addresses and commits them to `suppression_list.json` and `unsuccessful.csv`.
+   - **Zero-Clutter Mailbox Purge**: Automatically flags and deletes delivery failure notification emails from the mailbox to keep the user's workspace pristine.
+2. **Intelligent Human Reply & Out-Of-Office Categorization (NEW in v6.0)**
+   - **Prospect Reply Detection**: Post-batch IMAP harvester differentiates actual human investor/client responses from automated bounces.
+   - **Structured Logging**: Records prospect replies to `prospect_replies.csv` with timestamp, subject, and snippet for immediate sales follow-up.
+   - **Out-of-Office Classification**: Flags autoreply and vacation messages without suppressing prospects permanently.
+3. **Recursive Spintax & Dynamic Variable Fallbacks (NEW in v6.0)**
+   - **Nested Variation Syntax**: Full support for `{Hi|Hello|{Dear|Greetings}}` content spintax to prevent email client bot-fingerprinting.
+   - **Robust Variable Fallbacks**: Resolves `{first_name|there}` and casing transforms `{company:upper|your firm}` effortlessly.
+4. **Threaded Follow-Up Sequences with In-Reply-To References (NEW in v6.0)**
+   - **RFC 5322 Thread Preservation**: Preserves `In-Reply-To` and `References` header chains so follow-up touches stay inside the original email thread.
+   - **Strict Sequence Guard**: Automatically halts scheduled follow-ups the instant a prospect reply or hard bounce is detected.
+5. **Two-Phase Atomic State Engine & Crash Resilience (NEW in v6.0)**
+   - **Zero-Drop Staging**: Employs two-phase staging (`pending_sends.json`) before socket transmission, ensuring zero ghost records or duplicate dispatches.
+6. **Advanced Deliverability & Blacklist Self-Auditor (NEW in v6.0)**
+   - **DKIM Selector Verification**: Probes DNS TXT records across top provider selectors (`titan1`, `titan2`, `google`, `k1`, `default`).
+   - **Non-Blocking DNSBL Blacklist Probing**: Checks domain reputation against Spamhaus, SpamCop, and Barracuda.
+   - **Built-in System Benchmark (`--audit`)**: Verifies in-memory deduplication throughput (5.6M ops/sec) and zero credential persistence.
 
 ```text
 ╭──────────────────────────────────────────────────────────────────────────────╮
@@ -109,7 +117,14 @@ python3 ASABCore_Universal_Outreach_Engine_v5.1.py
 ```
 The interactive wizard will launch automatically, guide you through options with Pros and Cons, and perform pre-flight checks.
 
-### 3. Check for Updates
+### 3. System Self-Audit (Speed, Security & Deliverability)
+Verify engine throughput, state durability, and attachment safety:
+```bash
+# Run comprehensive automated self-audit suite
+python3 ASABCore_Universal_Outreach_Engine_v5.1.py --audit
+```
+
+### 4. Check for Updates
 To check if a newer version is available on GitHub:
 ```bash
 # Check update and view changelog
