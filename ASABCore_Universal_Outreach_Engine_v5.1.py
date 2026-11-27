@@ -85,7 +85,7 @@ import mimetypes
 from email.mime.application import MIMEApplication
 
 # --- VERSION & BRAND ANCHORS ---
-CURRENT_VERSION = "5.2.1"
+CURRENT_VERSION = "6.0.0"
 DEFAULT_GITHUB_REPO = "abhilashkundu/ASABCore-Autonomous-Outreach-Engine"
 OFFICIAL_REPO_URL = f"https://github.com/{DEFAULT_GITHUB_REPO}"
 BRAND_NAME = "ASABCore"
@@ -3330,7 +3330,10 @@ def run_autonomous_outreach(
         return
     print(f"[✓] SMTP Authenticated successfully via {dispatcher.active_server}.")
 
-    # Test IMAP if bounce harvesting is enabled
+    # Initialize follow-up sequencer
+    sequencer = FollowUpSequencer(state)
+
+    # Test IMAP and execute first-run historical sweep if needed
     if bounce_harvest:
         print(f"[*] Testing IMAP inbound connection for automatic bounce harvesting...")
         inbox_auditor = UniversalInboxAuditor(
@@ -3342,6 +3345,8 @@ def run_autonomous_outreach(
         )
         if inbox_auditor.connect():
             print(f"[✓] IMAP Authenticated successfully via {inbox_auditor.active_server}.")
+            if state.is_historical_sweep_needed():
+                inbox_auditor.sweep_historical_delivery_failures(state)
             inbox_auditor.close()
         else:
             print("[!] Warning: IMAP connection could not be verified; bounce harvesting will retry after batch completion.")
@@ -3382,13 +3387,39 @@ def run_autonomous_outreach(
                     if lead_label:
                         meta_badge = f" [{lead_label}]"
 
-                print(f"[{idx}/{len(records)}] Dispatching to: {email_addr}{meta_badge} | {subject[:35]}...")
-                success, err = dispatcher.dispatch_email(email_addr, subject, body)
+                # Check if recipient already replied
+                if state.is_recipient_replied(email_addr):
+                    print(f"[{idx}/{len(records)}] Skipping {email_addr}: Human reply already received from prospect.")
+                    continue
+
+                # Prepare follow-up threading headers if applicable
+                fu_headers = sequencer.prepare_follow_up_headers(email_addr, subject)
+                in_reply_to = fu_headers.get("In-Reply-To")
+                references = fu_headers.get("References")
+                active_subject = fu_headers.get("Subject", subject)
+
+                # Two-phase commit: stage pending send
+                state.stage_pending_send(email_addr, active_subject)
+
+                print(f"[{idx}/{len(records)}] Dispatching to: {email_addr}{meta_badge} | {active_subject[:35]}...")
+                try:
+                    success, err = dispatcher.dispatch_email(
+                        email_addr,
+                        active_subject,
+                        body,
+                        in_reply_to=in_reply_to,
+                        references=references
+                    )
+                except Exception as ex:
+                    success, err = False, str(ex)
 
                 if success:
-                    state.record_success_fast(email_addr, subject, file_hash, filename, original_row_idx, total_file_records, metadata=metadata)
+                    state.commit_send_success(email_addr)
+                    state.record_success_fast(email_addr, active_subject, file_hash, filename, original_row_idx, total_file_records, metadata=metadata)
+                    sequencer.record_touchpoint(email_addr, f"<{time.time()}@{dispatcher.domain}>", active_subject)
                     sends_session += 1
                 else:
+                    state.rollback_pending_send(email_addr)
                     state.record_failure(email_addr, err, filename, metadata=metadata)
                     print(f"    [!] Failed sending to {email_addr}: {err}")
 
@@ -3414,10 +3445,10 @@ def run_autonomous_outreach(
             state.flush_snapshots(file_hash, filename, total_file_records, total_file_records, "completed")
             print(f"\n[✓] Batch Completed: {filename} ({len(records)} dispatches attempted)")
 
-            # Post-Batch Inbox Bounce Harvesting & Auto-Clean
+            # Post-Batch Inbox Interaction & Bounce Harvesting
             if bounce_harvest:
-                print(f"\n[*] Scanning Inbox for bounce notifications from {filename}...")
-                time.sleep(4)
+                print(f"\n[*] Scanning Inbox for bounces & prospect replies for {filename}...")
+                time.sleep(3)
                 inbox_auditor = UniversalInboxAuditor(
                     sender_email,
                     sender_password,
@@ -3425,18 +3456,20 @@ def run_autonomous_outreach(
                     custom_host=custom_imap[0] if custom_imap else None,
                     custom_port=custom_imap[1] if custom_imap else 993
                 )
-                bounces, err = inbox_auditor.audit_and_purge_bounces(filename)
-
-                if err:
-                    print(f"[!] IMAP warning: Could not scan inbox ({err}). Continuing to next batch.")
-                elif bounces:
-                    new_logged = state.record_bounces_to_unsuccessful_csv(bounces, filename)
-                    print(f"[✓] Harvested {len(bounces)} bounce notification(s).")
-                    print(f"    -> Added {new_logged} record(s) to '{UNSUCCESSFUL_CSV_NAME}' and permanent suppression list")
-                    print(f"    -> Deleted bounce notification emails from your Inbox automatically!")
+                if inbox_auditor.connect():
+                    res = inbox_auditor.audit_inbox_interactions(state.sent_recipients, source_file_name=filename)
+                    if res.get("bounces"):
+                        new_logged = state.record_bounces_to_unsuccessful_csv(res["bounces"], filename)
+                        print(f"[✓] Harvested {len(res['bounces'])} bounce(s): {new_logged} newly added to suppression & purged.")
+                    if res.get("replies"):
+                        for rep in res["replies"]:
+                            state.record_human_reply(rep["sender"], rep["subject"], filename, rep.get("snippet", ""))
+                        print(f"🎉 Received {len(res['replies'])} new prospect reply(ies)! Logged to '{state.replies_csv_path}'.")
+                    if not res.get("bounces") and not res.get("replies"):
+                        print(f"[✓] Inbox scan clean: No bounces or unread replies detected.")
+                    inbox_auditor.close()
                 else:
-                    print(f"[✓] Inbox scan clean: No bounce notifications found for this batch.")
-                inbox_auditor.close()
+                    print(f"[!] IMAP warning: Could not connect to inbox for post-batch scan.")
 
     except KeyboardInterrupt:
         print("\n\n[!] Operation paused by user (Ctrl+C).")
@@ -3453,6 +3486,11 @@ def run_autonomous_outreach(
 if __name__ == "__main__":
     # 0. ASABCore Brand Integrity & Anti-Tamper Verification
     BrandIntegrityGuard.verify_runtime_integrity()
+
+    # Self-Audit Flag
+    if "--audit" in sys.argv:
+        EngineSelfAuditor.run_comprehensive_audit()
+        sys.exit(0)
 
     # CLI Update Check Flags
     if "--check-update" in sys.argv:
