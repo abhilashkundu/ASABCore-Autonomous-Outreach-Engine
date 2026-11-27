@@ -1825,21 +1825,36 @@ TitanOutreachDispatcher = UniversalOutreachDispatcher
 
 
 class EmailHealthAuditor:
-    """DNS & reputation auditor checking SPF, DMARC, MX, bounce rates, and auto-recommending settings."""
+    """DNS & deliverability auditor checking SPF, DKIM selectors, DMARC enforcement, MX, DNSBL blacklists, and bounce history."""
 
-    @staticmethod
-    def audit_domain(email_address, provider_key="godaddy_titan", state=None):
+    COMMON_DKIM_SELECTORS = [
+        "default", "titan1", "titan2", "google", "k1", "s1", "selector1", "mail", "smtp", "godaddy"
+    ]
+
+    DNSBL_PROVIDERS = [
+        "zen.spamhaus.org",
+        "bl.spamcop.net",
+        "b.barracudacentral.org"
+    ]
+
+    @classmethod
+    def audit_domain(cls, email_address, provider_key="godaddy_titan", state=None, custom_dkim_selector=None):
         domain = email_address.split("@")[-1].strip().lower() if "@" in email_address else "asabsoftsol.com"
 
         results = {
             "domain": domain,
             "spf_found": False,
             "spf_record": None,
+            "dkim_found": False,
+            "dkim_selector": None,
+            "dkim_record": None,
             "dmarc_found": False,
             "dmarc_record": None,
             "dmarc_policy": None,
             "mx_found": False,
             "mx_records": [],
+            "dnsbl_clean": True,
+            "dnsbl_listings": [],
             "bounce_rate": 0.0,
             "total_sent": 0,
             "total_bounced": 0,
@@ -1853,9 +1868,8 @@ class EmailHealthAuditor:
 
         # 1. Check SPF via nslookup
         try:
-            p = subprocess.run(["nslookup", "-type=TXT", domain], capture_output=True, text=True, timeout=5)
-            out = p.stdout
-            for line in out.splitlines():
+            p = subprocess.run(["nslookup", "-type=TXT", domain], capture_output=True, text=True, timeout=4)
+            for line in p.stdout.splitlines():
                 if "v=spf1" in line:
                     results["spf_found"] = True
                     results["spf_record"] = line.strip()
@@ -1863,11 +1877,29 @@ class EmailHealthAuditor:
         except Exception:
             pass
 
-        # 2. Check DMARC via nslookup
+        # 2. Check DKIM Selectors
+        selectors_to_check = [custom_dkim_selector] if custom_dkim_selector else cls.COMMON_DKIM_SELECTORS
+        for sel in selectors_to_check:
+            if not sel:
+                continue
+            try:
+                dkim_host = f"{sel}._domainkey.{domain}"
+                p = subprocess.run(["nslookup", "-type=TXT", dkim_host], capture_output=True, text=True, timeout=3)
+                for line in p.stdout.splitlines():
+                    if "v=DKIM1" in line or "p=" in line:
+                        results["dkim_found"] = True
+                        results["dkim_selector"] = sel
+                        results["dkim_record"] = line.strip()
+                        break
+                if results["dkim_found"]:
+                    break
+            except Exception:
+                pass
+
+        # 3. Check DMARC via nslookup
         try:
-            p = subprocess.run(["nslookup", "-type=TXT", f"_dmarc.{domain}"], capture_output=True, text=True, timeout=5)
-            out = p.stdout
-            for line in out.splitlines():
+            p = subprocess.run(["nslookup", "-type=TXT", f"_dmarc.{domain}"], capture_output=True, text=True, timeout=4)
+            for line in p.stdout.splitlines():
                 if "v=DMARC1" in line:
                     results["dmarc_found"] = True
                     results["dmarc_record"] = line.strip()
@@ -1881,38 +1913,59 @@ class EmailHealthAuditor:
         except Exception:
             pass
 
-        # 3. Check MX via nslookup
+        # 4. Check MX via nslookup
         try:
-            p = subprocess.run(["nslookup", "-type=MX", domain], capture_output=True, text=True, timeout=5)
-            out = p.stdout
-            for line in out.splitlines():
+            p = subprocess.run(["nslookup", "-type=MX", domain], capture_output=True, text=True, timeout=4)
+            for line in p.stdout.splitlines():
                 if "mail exchanger" in line:
                     results["mx_found"] = True
                     results["mx_records"].append(line.split("mail exchanger =")[-1].strip())
         except Exception:
             pass
 
-        # Score computation
+        # 5. Non-Blocking DNSBL Blacklist Check
+        for bl in cls.DNSBL_PROVIDERS:
+            try:
+                query_host = f"{domain}.{bl}"
+                p = subprocess.run(["nslookup", query_host], capture_output=True, text=True, timeout=2)
+                if "127.0.0." in p.stdout:
+                    results["dnsbl_clean"] = False
+                    results["dnsbl_listings"].append(bl)
+            except Exception:
+                pass
+
+        # Score computation (0 - 100)
         score = 0
         if results["spf_found"]:
             score += 25
         else:
             results["fixes"].append(f"Add SPF TXT record: 'v=spf1 include:secureserver.net -all'")
 
+        if results["dkim_found"]:
+            score += 20
+        else:
+            results["fixes"].append(f"Add DKIM TXT record at '{domain}' DNS zone (Titan / GoDaddy Email settings)")
+
         if results["dmarc_found"]:
             if results["dmarc_policy"] in ["quarantine", "reject"]:
-                score += 25
+                score += 20
             else:
-                score += 18
+                score += 12
         else:
             results["fixes"].append(f"Add DMARC TXT record for '_dmarc.{domain}': 'v=DMARC1; p=quarantine;'")
 
         if results["mx_found"]:
-            score += 20
+            score += 15
         else:
             results["fixes"].append(f"Configure MX records for '{domain}'")
 
-        # Bounce rate & lifetime logs
+        if results["dnsbl_clean"]:
+            score += 10
+        else:
+            score -= 15
+            results["fixes"].append(f"Warning: Domain flagged on DNSBL ({', '.join(results['dnsbl_listings'])})")
+
+        # Bounce rate & lifetime state metrics
         if state:
             total_sent = len(state.sent_recipients)
             total_bounced = len(state.suppression_list)
@@ -1922,40 +1975,38 @@ class EmailHealthAuditor:
                 b_rate = (total_bounced / total_sent) * 100.0
                 results["bounce_rate"] = round(b_rate, 1)
                 if b_rate < 2.0:
-                    score += 20
+                    score += 10
                 elif b_rate <= 5.0:
-                    score += 12
+                    score += 5
                 else:
                     results["fixes"].append(f"High bounce rate ({results['bounce_rate']}%) detected; verify lead emails")
             else:
-                score += 15
+                score += 10
         else:
-            score += 15
+            score += 10
 
-        # Socket & preflight bonus
-        score += 10
-        results["score"] = min(100, score)
+        results["score"] = max(0, min(100, score))
 
         if results["score"] >= 90:
             results["grade"] = "A+ (Elite Deliverability)"
             results["recommended_speed"] = "balanced"
             results["recommended_batch_size"] = 100
-            results["reason"] = "Full SPF, DMARC, and MX records verified with pristine bounce history. Safe for Balanced outreach."
+            results["reason"] = "Full SPF, DKIM, DMARC, and MX verified with clean DNSBL status."
         elif results["score"] >= 75:
             results["grade"] = "A (Strong Deliverability)"
             results["recommended_speed"] = "balanced"
             results["recommended_batch_size"] = 75
-            results["reason"] = "Domain is authenticated, but DMARC is not strictly enforcing (p=none) or history is fresh. Balanced pacing recommended."
+            results["reason"] = "Authentication passed, but policy is monitoring (p=none) or DKIM selector not discovered."
         elif results["score"] >= 60:
             results["grade"] = "B (Moderate Risk)"
             results["recommended_speed"] = "safe"
             results["recommended_batch_size"] = 50
-            results["reason"] = "Missing DMARC or unaligned SPF detected. Automatically switched to Safe mode (30-50s) to protect reputation."
+            results["reason"] = "Missing DMARC or DKIM detected. Safe mode (30-50s jitter) automatically enforced."
         else:
             results["grade"] = "F (High Spam Risk)"
             results["recommended_speed"] = "safe"
             results["recommended_batch_size"] = 30
-            results["reason"] = "Critical DNS records are missing. High probability of landing in spam. Safe mode enforced."
+            results["reason"] = "Critical DNS authentication records missing. High risk of spam placement."
 
         return results
 
