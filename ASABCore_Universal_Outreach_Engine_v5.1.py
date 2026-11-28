@@ -639,6 +639,73 @@ class PreDispatchMXGuard:
             # On transient network timeouts, allow fallback so genuine leads are not lost
             return True, "unverified_network_timeout"
 
+
+class SpamScoreAuditor:
+    """Local SpamAssassin-style heuristic deliverability & spam risk scorer.
+
+    Audits email subject and body against standard ISP spam filter triggers:
+    1. High-risk sales & spam keywords ('guaranteed', 'risk-free', 'wire transfer', '100% free').
+    2. Excessive capitalization and shout-case subjects.
+    3. Exclamation and currency punctuation stuffing ('!!!', '$$$').
+    4. Link-to-text ratio and hyperlink density.
+
+    Awards an overall Deliverability Score out of 100 with clear remediation advice.
+    """
+
+    SPAM_TRIGGERS = [
+        "100% free", "guaranteed", "risk-free", "risk free", "earn money", "fast cash",
+        "no credit card", "act now", "urgent", "cash bonus", "wire transfer", "winner",
+        "congratulations", "double your income", "work from home", "billion dollars",
+        "unlimited leads", "make money fast", "pure profit", "miracle", "click here now"
+    ]
+
+    @classmethod
+    def audit(cls, subject, body):
+        score = 100
+        flags = []
+        clean_subj = subject or ""
+        clean_body = body or ""
+        full_text = f"{clean_subj} {clean_body}".lower()
+
+        # 1. Trigger word penalties
+        detected_triggers = [t for t in cls.SPAM_TRIGGERS if t in full_text]
+        if detected_triggers:
+            penalty = min(40, len(detected_triggers) * 12)
+            score -= penalty
+            flags.append(f"Spam trigger phrases found (-{penalty} pts): {', '.join(detected_triggers[:3])}")
+
+        # 2. Capitalization penalties
+        if clean_subj.isupper() and len(clean_subj) > 5:
+            score -= 25
+            flags.append("Subject is entirely UPPERCASE (-25 pts)")
+        else:
+            letters = [c for c in clean_subj if c.isalpha()]
+            if letters:
+                upper_ratio = sum(1 for c in letters if c.isupper()) / len(letters)
+                if upper_ratio > 0.40 and len(letters) > 10:
+                    score -= 15
+                    flags.append(f"High uppercase ratio in subject ({int(upper_ratio*100)}%) (-15 pts)")
+
+        # 3. Punctuation stuffing
+        if "!!!" in clean_subj or "???" in clean_subj or "$$$" in clean_subj:
+            score -= 15
+            flags.append("Excessive repeated punctuation in subject ('!!!' or '$$$') (-15 pts)")
+
+        # 4. Link density check
+        links = re.findall(r"https?://", clean_body)
+        if len(links) > 3:
+            score -= 15
+            flags.append(f"Excessive link count ({len(links)} links found) (-15 pts). B2B cold mail best practice is <= 1 link.")
+
+        score = max(0, min(100, score))
+        grade = "A+" if score >= 95 else "A" if score >= 85 else "B" if score >= 70 else "C" if score >= 50 else "F"
+        return {
+            "score": score,
+            "grade": grade,
+            "passed": score >= 75,
+            "flags": flags
+        }
+
     def send_batch_summary(self, total_dispatched, success_count, bounce_count, replies_count, webhook_url=None):
         target_url = webhook_url or self.webhook_url
         if not target_url:
