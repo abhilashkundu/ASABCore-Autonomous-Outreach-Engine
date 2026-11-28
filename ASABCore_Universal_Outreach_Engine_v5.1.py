@@ -962,6 +962,82 @@ class BusinessHoursScheduler:
             return True, offset, f"in_window ({local_dt.strftime('%H:%M')})"
         return False, offset, f"outside_hours ({local_dt.strftime('%H:%M')})"
 
+
+class FolderWatcherDaemon:
+    """Autonomous folder watcher monitoring incoming directories for drop-in dispatch.
+
+    Monitors an incoming directory (e.g. ./incoming_leads/). When a user drops a new CSV,
+    JSON, or TXT file into the folder, the daemon:
+    1. Verifies file write completion (settle time check).
+    2. Validates structure and lead count.
+    3. Executes autonomous outreach dispatch.
+    4. Automatically archives finished files into ./processed_leads/.
+    """
+
+    def __init__(self, watch_dir="./incoming_leads", processed_dir="./processed_leads", poll_interval=5):
+        self.watch_dir = watch_dir
+        self.processed_dir = processed_dir
+        self.poll_interval = poll_interval
+        self._running = False
+
+    def ensure_directories(self):
+        os.makedirs(self.watch_dir, exist_ok=True)
+        os.makedirs(self.processed_dir, exist_ok=True)
+
+    def scan_pending_files(self):
+        if not os.path.exists(self.watch_dir):
+            return []
+        patterns = ["*.csv", "*.txt", "*.json", "*.tsv"]
+        found = []
+        for pat in patterns:
+            found.extend(glob.glob(os.path.join(self.watch_dir, pat)))
+        return sorted(found)
+
+    def is_file_settled(self, filepath, wait_seconds=1.0):
+        """Verifies file is not currently being copied/written to by checking size stability."""
+        try:
+            s1 = os.path.getsize(filepath)
+            time.sleep(wait_seconds)
+            s2 = os.path.getsize(filepath)
+            return s1 == s2 and s1 > 0
+        except Exception:
+            return False
+
+    def run_daemon_loop(self, dispatch_callback):
+        self.ensure_directories()
+        self._running = True
+        print(f"[*] Autonomous Folder Watcher: ACTIVE")
+        print(f"    • Watching:  {os.path.abspath(self.watch_dir)}")
+        print(f"    • Completed: {os.path.abspath(self.processed_dir)}")
+        print(f"    Drop any leads CSV/JSON/TXT into the folder to trigger automated dispatch. (Ctrl+C to exit)\n")
+
+        try:
+            while self._running:
+                pending = self.scan_pending_files()
+                for fpath in pending:
+                    if not self._running:
+                        break
+                    if not self.is_file_settled(fpath):
+                        continue
+
+                    fname = os.path.basename(fpath)
+                    print(f"\n[+] New lead dataset detected: '{fname}'")
+                    success = dispatch_callback(fpath)
+
+                    # Move to processed archive
+                    dest_path = os.path.join(self.processed_dir, f"{int(time.time())}_{fname}")
+                    try:
+                        shutil.move(fpath, dest_path)
+                        print(f"[✓] Archived '{fname}' -> '{dest_path}'")
+                    except Exception as e:
+                        print(f"[!] Warning: Could not archive file: {e}")
+
+                time.sleep(self.poll_interval)
+        except KeyboardInterrupt:
+            print("\n[*] Folder Watcher daemon terminated by user.")
+        finally:
+            self._running = False
+
         prompt = (
             f"Write exactly ONE concise, natural sentence (max 20 words) for a cold email opening. "
             f"Recipient: {name}, Role: {role}, Company: {company}, Context: {notes}. "
