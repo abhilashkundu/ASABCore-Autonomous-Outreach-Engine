@@ -787,6 +787,83 @@ class ReplyIntentClassifier:
         except Exception:
             pass
 
+
+class AIPersonalizer:
+    """Dynamic first-line icebreaker generator powered by Local Ollama or OpenAI APIs.
+
+    Connects to local Ollama (localhost:11434) or any OpenAI-compatible API endpoint
+    to craft personalized, conversational opening sentences per lead using their
+    company, role, industry, or notes.
+
+    Failsafe guarantee: Enforces a strict 2.5s network timeout and instantly falls
+    back to template/spintax defaults if AI is offline or unreachable.
+    """
+
+    def __init__(self, provider="none", endpoint=None, api_key=None, model=None):
+        self.provider = (provider or "none").lower()
+        self.endpoint = endpoint
+        self.api_key = api_key
+        self.model = model or ("llama3" if self.provider == "ollama" else "gpt-4o-mini")
+
+    def generate_icebreaker(self, metadata, fallback_template=None):
+        """Generates a 1-sentence conversational opening icebreaker."""
+        company = metadata.get("company") or metadata.get("firm") or "your company"
+        role = metadata.get("role") or metadata.get("title") or "leader"
+        name = metadata.get("name") or metadata.get("first_name") or "there"
+        notes = metadata.get("notes") or metadata.get("industry") or ""
+
+        default_hook = fallback_template or f"I came across your work at {company} and was really impressed by what you're building."
+
+        if self.provider == "none":
+            return default_hook
+
+        prompt = (
+            f"Write exactly ONE concise, natural sentence (max 20 words) for a cold email opening. "
+            f"Recipient: {name}, Role: {role}, Company: {company}, Context: {notes}. "
+            f"Do not include quotes, greetings, or subject lines. Just the single opening line."
+        )
+
+        try:
+            if self.provider == "ollama":
+                target_url = self.endpoint or "http://localhost:11434/api/generate"
+                payload = json.dumps({
+                    "model": self.model,
+                    "prompt": prompt,
+                    "stream": False,
+                    "options": {"num_predict": 40, "temperature": 0.7}
+                }).encode("utf-8")
+                req = urllib.request.Request(target_url, data=payload, headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=2.5) as resp:
+                    res_data = json.loads(resp.read().decode("utf-8"))
+                    line = res_data.get("response", "").strip().strip('"').strip("'")
+                    return line if line else default_hook
+
+            elif self.provider in ("openai", "custom"):
+                target_url = self.endpoint or "https://api.openai.com/v1/chat/completions"
+                headers = {"Content-Type": "application/json"}
+                if self.api_key:
+                    headers["Authorization"] = f"Bearer {self.api_key}"
+                payload = json.dumps({
+                    "model": self.model,
+                    "messages": [
+                        {"role": "system", "content": "You write punchy, authentic 1-sentence email icebreakers."},
+                        {"role": "user", "content": prompt}
+                    ],
+                    "max_tokens": 45,
+                    "temperature": 0.7
+                }).encode("utf-8")
+                req = urllib.request.Request(target_url, data=payload, headers=headers)
+                with urllib.request.urlopen(req, timeout=2.5) as resp:
+                    res_data = json.loads(resp.read().decode("utf-8"))
+                    choices = res_data.get("choices", [])
+                    if choices:
+                        line = choices[0].get("message", {}).get("content", "").strip().strip('"').strip("'")
+                        return line if line else default_hook
+        except Exception:
+            pass
+
+        return default_hook
+
     def send_batch_summary(self, total_dispatched, success_count, bounce_count, replies_count, webhook_url=None):
         target_url = webhook_url or self.webhook_url
         if not target_url:
