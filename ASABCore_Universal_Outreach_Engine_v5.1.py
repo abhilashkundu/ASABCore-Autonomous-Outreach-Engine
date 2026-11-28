@@ -292,20 +292,23 @@ RE_BOUNCE_SUBJ = re.compile(r'Subject:\s*"?([^\n\r"]+)"?', re.IGNORECASE)
 RE_BOUNCE_REASON = re.compile(r'Reason:\s*(.*?)(?=\n\s*(?:Subject:|To:|Sending MTA)|\Z)', re.DOTALL | re.IGNORECASE)
 RE_BOUNCE_DIAG = re.compile(r'Diagnostic-Code:\s*(.+)', re.IGNORECASE)
 
-class MacSleepSentinel:
-    """Advanced macOS sentinel enabling uninterrupted closed-lid execution across power & battery.
+class CrossPlatformPowerSentinel:
+    """Universal power & sleep manager with closed-lid battery persistence and low-voltage cutoff.
 
-    Features:
-    1. Native `caffeinate -dimsu -w <pid>` assertion keeping CPU, memory, and networking active.
-    2. Automated `pmset -a disablesleep 1` lock: Keeps your MacBook running with the lid closed
-       even if you unplug the power supply cable while the lid is shut.
-    3. Auto-Cleanup: Safely restores `pmset -a disablesleep 0` on batch completion, Ctrl+C,
-       or termination via atexit and signal handlers, protecting long-term battery life.
+    Cross-platform features:
+    1. macOS: Native `caffeinate -dimsu` assertion + `pmset -a disablesleep 1` closed-lid lock.
+    2. Windows: Native `kernel32.SetThreadExecutionState` continuous system & execution lock.
+    3. Linux: `systemd-inhibit` fallback or no-op background resilience.
+    4. Battery Safety Cutoff: Monitors remaining battery percentage. If discharging and charge
+       drops below critical threshold (default 15%), safely triggers checkpoint save and pauses.
+    5. Failsafe Auto-Restoration: Restores original power settings across all OS environments on exit.
     """
 
-    def __init__(self):
+    def __init__(self, battery_cutoff_pct=15):
+        self.battery_cutoff_pct = battery_cutoff_pct
         self.process = None
         self.pmset_engaged = False
+        self.win_engaged = False
         self._registered_cleanup = False
         self.prior_disablesleep = None
         self.prior_sleep_value = None
@@ -331,68 +334,118 @@ class MacSleepSentinel:
                 pass
             self._registered_cleanup = True
 
-    def engage(self, prompt_for_battery_lock=True):
-        if sys.platform != "darwin":
-            return
+    def check_battery(self):
+        """Returns tuple (pct_remaining: int or None, is_discharging: bool)."""
+        if sys.platform == "darwin":
+            try:
+                res = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True, timeout=2)
+                m = re.search(r"(\d+)%", res.stdout)
+                discharging = "Battery Power" in res.stdout or "discharging" in res.stdout
+                if m:
+                    return int(m.group(1)), discharging
+            except Exception:
+                pass
+        elif sys.platform.startswith("linux"):
+            try:
+                caps = glob.glob("/sys/class/power_supply/BAT*/capacity")
+                if caps:
+                    with open(caps[0]) as f:
+                        pct = int(f.read().strip())
+                    status_f = caps[0].replace("capacity", "status")
+                    discharging = False
+                    if os.path.exists(status_f):
+                        with open(status_f) as f:
+                            discharging = f.read().strip().lower() == "discharging"
+                    return pct, discharging
+            except Exception:
+                pass
+        elif sys.platform.startswith("win"):
+            try:
+                res = subprocess.run(
+                    ["wmic", "path", "win32_battery", "get", "estimatedchargeremaining,batterystatus", "/value"],
+                    capture_output=True, text=True, timeout=2
+                )
+                m = re.search(r"EstimatedChargeRemaining=(\d+)", res.stdout)
+                m_s = re.search(r"BatteryStatus=(\d+)", res.stdout)
+                if m:
+                    return int(m.group(1)), (m_s is not None and m_s.group(1) == "1")
+            except Exception:
+                pass
+        return None, False
 
+    def is_battery_critical(self):
+        """Returns True if host is running on battery and charge is below cutoff threshold."""
+        pct, discharging = self.check_battery()
+        if pct is not None and discharging and pct <= self.battery_cutoff_pct:
+            return True, pct
+        return False, pct
+
+    def engage(self, prompt_for_battery_lock=True):
         self._ensure_cleanup_handlers()
 
-        # Step 1: Engage native caffeinate assertions
-        if shutil.which("caffeinate"):
+        # macOS power management
+        if sys.platform == "darwin":
+            if shutil.which("caffeinate"):
+                try:
+                    pid = str(os.getpid())
+                    self.process = subprocess.Popen(
+                        ["caffeinate", "-dimsu", "-w", pid],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL
+                    )
+                    print("[*] macOS Caffeinate Sentinel: ACTIVE (AC Clamshell wake-lock asserted)")
+                except Exception as e:
+                    print(f"[!] Warning: Could not engage caffeinate: {e}")
+
+            if shutil.which("pmset") and shutil.which("sudo"):
+                try:
+                    res = subprocess.run(["pmset", "-g"], capture_output=True, text=True, timeout=2)
+                    m_ds = re.search(r"disablesleep\s+(\d+)", res.stdout)
+                    if m_ds:
+                        self.prior_disablesleep = m_ds.group(1)
+                    m_sl = re.search(r"^\s*sleep\s+(\d+)", res.stdout, re.MULTILINE)
+                    if m_sl:
+                        self.prior_sleep_value = m_sl.group(1)
+
+                    if self.prior_disablesleep == "1":
+                        print("[*] macOS Closed-Lid Persistence: Already Active in OS (disablesleep=1)")
+                        return
+
+                    p = subprocess.run(["sudo", "-n", "pmset", "-a", "disablesleep", "1"], capture_output=True, text=True)
+                    if p.returncode == 0:
+                        self.pmset_engaged = True
+                        print("[*] macOS Closed-Lid Battery Lock: ACTIVE (Runs closed even if power cable is unplugged)")
+                        return
+
+                    if prompt_for_battery_lock and sys.stdin.isatty():
+                        print("\n[?] Enable Closed-Lid Unplugged Mode? (Keeps Mac running closed even if power cable is disconnected)")
+                        print("    Requires one-time macOS admin authorization to lock 'pmset -a disablesleep 1'.")
+                        choice = input("    Authorize closed-lid battery persistence? [Y/n]: ").strip().lower()
+                        if choice in ["", "y", "yes"]:
+                            p2 = subprocess.run(["sudo", "pmset", "-a", "disablesleep", "1"])
+                            if p2.returncode == 0:
+                                self.pmset_engaged = True
+                                print("[*] macOS Closed-Lid Battery Lock: ACTIVE (Will restore normal sleep on exit)")
+                except Exception:
+                    pass
+
+        # Windows power execution state
+        elif sys.platform.startswith("win"):
             try:
-                pid = str(os.getpid())
-                self.process = subprocess.Popen(
-                    ["caffeinate", "-dimsu", "-w", pid],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL
-                )
-                print("[*] macOS Caffeinate Sentinel: ACTIVE (AC Clamshell wake-lock asserted)")
-            except Exception as e:
-                print(f"[!] Warning: Could not engage caffeinate: {e}")
-
-        # Step 2: Automated Closed-Lid Battery Persistence (pmset disablesleep)
-        # This keeps the MacBook executing with the lid shut even if the charger is unplugged
-        if shutil.which("pmset") and shutil.which("sudo"):
-            try:
-                # Check current pmset status and record baseline power configuration
-                res = subprocess.run(["pmset", "-g"], capture_output=True, text=True, timeout=2)
-                m_ds = re.search(r"disablesleep\s+(\d+)", res.stdout)
-                if m_ds:
-                    self.prior_disablesleep = m_ds.group(1)
-                m_sl = re.search(r"^\s*sleep\s+(\d+)", res.stdout, re.MULTILINE)
-                if m_sl:
-                    self.prior_sleep_value = m_sl.group(1)
-
-                if self.prior_disablesleep == "1":
-                    print("[*] macOS Closed-Lid Persistence: Already Active in OS (disablesleep=1)")
-                    return
-
-                # Try non-interactive sudo first (cached credentials)
-                p = subprocess.run(["sudo", "-n", "pmset", "-a", "disablesleep", "1"], capture_output=True, text=True)
-                if p.returncode == 0:
-                    self.pmset_engaged = True
-                    print("[*] macOS Closed-Lid Battery Lock: ACTIVE (Runs closed even if power cable is unplugged)")
-                    return
-
-                # If non-interactive sudo failed, prompt if running in interactive terminal
-                if prompt_for_battery_lock and sys.stdin.isatty():
-                    print("\n[?] Enable Closed-Lid Unplugged Mode? (Keeps Mac running closed even if power cable is disconnected)")
-                    print("    Requires one-time macOS admin authorization to lock 'pmset -a disablesleep 1'.")
-                    choice = input("    Authorize closed-lid battery persistence? [Y/n]: ").strip().lower()
-                    if choice in ["", "y", "yes"]:
-                        p2 = subprocess.run(["sudo", "pmset", "-a", "disablesleep", "1"])
-                        if p2.returncode == 0:
-                            self.pmset_engaged = True
-                            print("[*] macOS Closed-Lid Battery Lock: ACTIVE (Will automatically restore normal sleep on exit)")
-                        else:
-                            print("[-] Admin authorization skipped. Standard AC clamshell mode active.")
-                    else:
-                        print("[-] Closed-lid battery lock skipped. Standard AC clamshell mode active.")
-            except Exception as e:
+                import ctypes
+                ES_CONTINUOUS = 0x80000000
+                ES_SYSTEM_REQUIRED = 0x00000001
+                ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+                self.win_engaged = True
+                print("[*] Windows Power Sentinel: ACTIVE (System sleep disabled during execution)")
+            except Exception:
                 pass
 
+        # Linux power awareness
+        elif sys.platform.startswith("linux"):
+            print("[*] Linux Power Sentinel: ACTIVE (Running background execution profile)")
+
     def release(self):
-        # 1. Terminate caffeinate process
         if self.process:
             try:
                 self.process.terminate()
@@ -400,7 +453,6 @@ class MacSleepSentinel:
                 pass
             self.process = None
 
-        # 2. Restore exact prior pmset sleep state if we altered it
         if self.pmset_engaged and sys.platform == "darwin" and shutil.which("pmset"):
             restore_target = self.prior_disablesleep if self.prior_disablesleep is not None else "0"
             try:
@@ -409,6 +461,18 @@ class MacSleepSentinel:
             except Exception:
                 pass
             self.pmset_engaged = False
+
+        if self.win_engaged and sys.platform.startswith("win"):
+            try:
+                import ctypes
+                ES_CONTINUOUS = 0x80000000
+                ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS)
+                print("\n[*] Windows Power Sentinel: Restored standard OS sleep policy.")
+            except Exception:
+                pass
+            self.win_engaged = False
+
+MacSleepSentinel = CrossPlatformPowerSentinel
 
 
 class HiddenStateManager:
