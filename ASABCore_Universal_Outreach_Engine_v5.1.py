@@ -1038,6 +1038,93 @@ class FolderWatcherDaemon:
         finally:
             self._running = False
 
+
+class StateEncryptionManager:
+    """Zero-dependency authenticated encryption at rest (PBKDF2-SHA256 + CTR-HMAC).
+
+    Protects lead journals, recipient histories, and local suppression records in
+    .outreach_state/ with authenticated encryption derived from a user passphrase.
+    Uses 100,000 PBKDF2 iterations and constant-time HMAC comparison.
+    """
+
+    MAGIC_HEADER = b"ASABENC1"
+
+    @staticmethod
+    def _derive_keys(password, salt):
+        key_material = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 100000, 64)
+        return key_material[:32], key_material[32:]
+
+    @classmethod
+    def encrypt_bytes(cls, plaintext, password):
+        salt = os.urandom(16)
+        enc_key, mac_key = cls._derive_keys(password, salt)
+        keystream = bytearray()
+        counter = 0
+        while len(keystream) < len(plaintext):
+            block = hashlib.sha256(enc_key + counter.to_bytes(8, "big")).digest()
+            keystream.extend(block)
+            counter += 1
+        ciphertext = bytes([p ^ k for p, k in zip(plaintext, keystream[:len(plaintext)])])
+        mac = hmac.new(mac_key, cls.MAGIC_HEADER + salt + ciphertext, hashlib.sha256).digest()
+        return cls.MAGIC_HEADER + salt + mac + ciphertext
+
+    @classmethod
+    def decrypt_bytes(cls, payload, password):
+        if not payload.startswith(cls.MAGIC_HEADER) or len(payload) < 56:
+            raise ValueError("Corrupted or unsupported ciphertext format.")
+        salt = payload[8:24]
+        expected_mac = payload[24:56]
+        ciphertext = payload[56:]
+        enc_key, mac_key = cls._derive_keys(password, salt)
+        actual_mac = hmac.new(mac_key, cls.MAGIC_HEADER + salt + ciphertext, hashlib.sha256).digest()
+        if not hmac.compare_digest(actual_mac, expected_mac):
+            raise ValueError("Decryption failed: Incorrect password or corrupted authentication tag.")
+        keystream = bytearray()
+        counter = 0
+        while len(keystream) < len(ciphertext):
+            block = hashlib.sha256(enc_key + counter.to_bytes(8, "big")).digest()
+            keystream.extend(block)
+            counter += 1
+        return bytes([c ^ k for c, k in zip(ciphertext, keystream[:len(ciphertext)])])
+
+    @classmethod
+    def encrypt_directory(cls, password, state_dir=STATE_DIR_NAME):
+        """Encrypts all plaintext state files in state_dir into *.enc files."""
+        if not os.path.exists(state_dir):
+            return 0
+        targets = glob.glob(os.path.join(state_dir, "*.*"))
+        count = 0
+        for fpath in targets:
+            if fpath.endswith(".enc") or os.path.basename(fpath).startswith("."):
+                continue
+            with open(fpath, "rb") as f:
+                data = f.read()
+            enc_data = cls.encrypt_bytes(data, password)
+            enc_path = f"{fpath}.enc"
+            with open(enc_path, "wb") as f:
+                f.write(enc_data)
+            os.remove(fpath)
+            count += 1
+        return count
+
+    @classmethod
+    def decrypt_directory(cls, password, state_dir=STATE_DIR_NAME):
+        """Decrypts all *.enc files in state_dir back to their plaintext originals."""
+        if not os.path.exists(state_dir):
+            return 0
+        enc_files = glob.glob(os.path.join(state_dir, "*.enc"))
+        count = 0
+        for enc_path in enc_files:
+            orig_path = enc_path[:-4]
+            with open(enc_path, "rb") as f:
+                payload = f.read()
+            plaintext = cls.decrypt_bytes(payload, password)
+            with open(orig_path, "wb") as f:
+                f.write(plaintext)
+            os.remove(enc_path)
+            count += 1
+        return count
+
         prompt = (
             f"Write exactly ONE concise, natural sentence (max 20 words) for a cold email opening. "
             f"Recipient: {name}, Role: {role}, Company: {company}, Context: {notes}. "
