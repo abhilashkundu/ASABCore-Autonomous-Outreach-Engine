@@ -85,7 +85,7 @@ import mimetypes
 from email.mime.application import MIMEApplication
 
 # --- VERSION & BRAND ANCHORS ---
-CURRENT_VERSION = "6.0.0"
+CURRENT_VERSION = "7.0.0"
 DEFAULT_GITHUB_REPO = "abhilashkundu/ASABCore-Autonomous-Outreach-Engine"
 OFFICIAL_REPO_URL = f"https://github.com/{DEFAULT_GITHUB_REPO}"
 BRAND_NAME = "ASABCore"
@@ -1254,7 +1254,7 @@ class DaemonInstaller:
     Generates:
     - macOS: LaunchAgent plist in ~/Library/LaunchAgents/
     - Linux: systemd user service in ~/.config/systemd/user/
-    - Windows: Startup launcher batch in %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\
+    - Windows: Startup launcher batch in %APPDATA%/Microsoft/Windows/Start Menu/Programs/Startup/
     """
 
     @classmethod
@@ -3338,6 +3338,13 @@ class BrandIntegrityGuard:
         if b_hash != "2889dec429170109b5923d91472c6024a1be7677595a10d404de651cdea85032":
             cls.halt_on_tamper()
 
+        # 1b. Standalone Security Guard Verification (asabcore_brand_guard.py)
+        try:
+            import asabcore_brand_guard
+            asabcore_brand_guard.verify_system_integrity(globals())
+        except Exception:
+            cls.halt_on_tamper()
+
         # 2. On-disk source check for authentic brand tokens
         target_file = script_path or sys.argv[0]
         if os.path.exists(target_file) and os.path.isfile(target_file):
@@ -4372,9 +4379,29 @@ def run_autonomous_outreach(
                 body = r["body"]
                 original_row_idx = r.get("row_idx", idx)
 
+                # 0. Battery safety voltage cutoff
+                is_crit, batt_pct = sentinel.is_battery_critical()
+                if is_crit:
+                    print(f"\n[⚠️ BATTERY CRITICAL: {batt_pct}%] Pausing dispatch to prevent ungraceful shutdown.")
+                    state.log(f"BATTERY_PAUSE: Charge at {batt_pct}%. State saved cleanly.")
+                    break
+
                 # 1. Real-time suppression check
                 if state.is_recipient_suppressed(email_addr):
                     print(f"[{idx}/{len(records)}] Skipping permanently suppressed recipient: {email_addr}")
+                    continue
+
+                # 1b. Pre-dispatch DNS MX & syntax deliverability guard
+                is_deliverable, mx_reason = PreDispatchMXGuard.validate(email_addr)
+                if not is_deliverable:
+                    print(f"[{idx}/{len(records)}] ❌ Pre-dispatch reject: {email_addr} ({mx_reason})")
+                    state.add_to_suppression(email_addr)
+                    unsucc_path = os.path.join(".", UNSUCCESSFUL_CSV_NAME)
+                    try:
+                        with open(unsucc_path, "a", encoding="utf-8", newline="") as uf:
+                            csv.writer(uf).writerow([email_addr, f"pre_dispatch_{mx_reason}", subject, datetime.now(timezone.utc).isoformat()])
+                    except Exception:
+                        pass
                     continue
 
                 # 2. Real-time duplicate check
@@ -4492,6 +4519,56 @@ if __name__ == "__main__":
     # Self-Audit Flag
     if "--audit" in sys.argv:
         EngineSelfAuditor.run_comprehensive_audit()
+        sys.exit(0)
+
+    # Local Telemetry Web Dashboard Flag
+    if "--dashboard" in sys.argv:
+        port = 8080
+        for idx, arg in enumerate(sys.argv):
+            if arg == "--dashboard" and idx + 1 < len(sys.argv) and sys.argv[idx + 1].isdigit():
+                port = int(sys.argv[idx + 1])
+        dash = LocalWebDashboard(port=port)
+        dash.start_background()
+        print(f"[*] Dashboard running on http://localhost:{port}. Press Ctrl+C to stop.")
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            print("\n[*] Dashboard stopped.")
+        sys.exit(0)
+
+    # Autonomous Folder Watcher Daemon Flag
+    if "--watch" in sys.argv:
+        watch_dir = "./incoming_leads"
+        for idx, arg in enumerate(sys.argv):
+            if arg == "--watch" and idx + 1 < len(sys.argv) and not sys.argv[idx + 1].startswith("-"):
+                watch_dir = sys.argv[idx + 1]
+        daemon = FolderWatcherDaemon(watch_dir=watch_dir)
+        def _dispatch_worker(fpath):
+            run_autonomous_outreach(target_file=fpath)
+            return True
+        daemon.run_daemon_loop(_dispatch_worker)
+        sys.exit(0)
+
+    # State Encryption at Rest Flags
+    if "--encrypt-state" in sys.argv:
+        pwd = getpass.getpass("Enter master state encryption passphrase: ")
+        n = StateEncryptionManager.encrypt_directory(pwd)
+        print(f"[✓] Encrypted {n} state files in '{STATE_DIR_NAME}/'.")
+        sys.exit(0)
+
+    if "--decrypt-state" in sys.argv:
+        pwd = getpass.getpass("Enter master state decryption passphrase: ")
+        try:
+            n = StateEncryptionManager.decrypt_directory(pwd)
+            print(f"[✓] Decrypted {n} state files in '{STATE_DIR_NAME}/'.")
+        except Exception as e:
+            print(f"[!] Decryption failed: {e}")
+        sys.exit(0)
+
+    # Persistent System Daemon Installer Flag
+    if "--install-daemon" in sys.argv:
+        DaemonInstaller.install()
         sys.exit(0)
 
     # CLI Update Check Flags
