@@ -541,6 +541,80 @@ class DesktopNotifier:
         self.notify(f"⚠️ {title}", str(error_detail)[:120], sound="Basso")
 
 
+class WebhookNotifier:
+    """Instant asynchronous push notifications to Slack, Discord, or custom HTTP webhooks.
+
+    Dispatches webhook payloads in background daemon threads with a 3-second timeout,
+    ensuring webhook delivery failures or slow network connections never stall outreach.
+    """
+
+    def __init__(self, webhook_url=None):
+        self.webhook_url = webhook_url
+
+    def _async_post(self, url, payload_dict):
+        if not url:
+            return
+        import threading
+        def worker():
+            try:
+                data = json.dumps(payload_dict).encode("utf-8")
+                req = urllib.request.Request(
+                    url,
+                    data=data,
+                    headers={
+                        "Content-Type": "application/json",
+                        "User-Agent": "ASABCore-Outreach-Engine/7.0.0"
+                    }
+                )
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    pass
+            except Exception:
+                pass
+        t = threading.Thread(target=worker, daemon=True)
+        t.start()
+
+    def send_hot_reply(self, sender, subject, snippet="", webhook_url=None):
+        target_url = webhook_url or self.webhook_url
+        if not target_url:
+            return
+
+        text = (
+            f"🔥 *HOT PROSPECT REPLY RECEIVED!*\n"
+            f"• *From:* `{sender}`\n"
+            f"• *Subject:* {subject}\n"
+            f"• *Snippet:* {snippet[:240]}"
+        )
+        if "discord.com" in target_url:
+            payload = {
+                "content": f"🔥 **HOT PROSPECT REPLY RECEIVED!**\n**From:** `{sender}`\n**Subject:** {subject}\n**Snippet:** > {snippet[:240]}"
+            }
+        else:
+            payload = {"text": text}
+
+        self._async_post(target_url, payload)
+
+    def send_batch_summary(self, total_dispatched, success_count, bounce_count, replies_count, webhook_url=None):
+        target_url = webhook_url or self.webhook_url
+        if not target_url:
+            return
+
+        text = (
+            f"📊 *ASABCore Outreach Batch Completed*\n"
+            f"• *Total Dispatched:* {total_dispatched}\n"
+            f"• *Delivered Successfully:* {success_count}\n"
+            f"• *Bounces Suppressed:* {bounce_count}\n"
+            f"• *Prospect Replies:* {replies_count}"
+        )
+        if "discord.com" in target_url:
+            payload = {
+                "content": f"📊 **ASABCore Outreach Batch Completed**\n• Dispatched: {total_dispatched} | Delivered: {success_count} | Bounces: {bounce_count} | Replies: {replies_count}"
+            }
+        else:
+            payload = {"text": text}
+
+        self._async_post(target_url, payload)
+
+
 class HiddenStateManager:
     """Ultra-fast, crash-proof state manager with in-memory O(1) sets and append-only journaling."""
 
