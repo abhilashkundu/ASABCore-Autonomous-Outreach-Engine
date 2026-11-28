@@ -1247,6 +1247,85 @@ class LocalWebDashboard:
         except Exception as e:
             print(f"[!] Warning: Could not bind local dashboard on port {self.port}: {e}")
 
+
+class DaemonInstaller:
+    """Installs or removes persistent background system services for headless outreach.
+
+    Generates:
+    - macOS: LaunchAgent plist in ~/Library/LaunchAgents/
+    - Linux: systemd user service in ~/.config/systemd/user/
+    - Windows: Startup launcher batch in %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\
+    """
+
+    @classmethod
+    def install(cls, script_path=None):
+        target_script = os.path.abspath(script_path or sys.argv[0])
+        python_bin = sys.executable
+
+        if sys.platform == "darwin":
+            agent_dir = os.path.expanduser("~/Library/LaunchAgents")
+            os.makedirs(agent_dir, exist_ok=True)
+            plist_path = os.path.join(agent_dir, "com.asabcore.outreach.plist")
+            plist_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>com.asabcore.outreach</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{python_bin}</string>
+        <string>{target_script}</string>
+        <string>--watch</string>
+    </array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><false/>
+    <key>StandardOutPath</key><string>/tmp/asabcore_daemon.log</string>
+    <key>StandardErrorPath</key><string>/tmp/asabcore_daemon.err</string>
+</dict>
+</plist>"""
+            with open(plist_path, "w", encoding="utf-8") as f:
+                f.write(plist_xml)
+            print(f"[✓] macOS LaunchAgent generated: {plist_path}")
+            print(f"    Load with: launchctl load {plist_path}")
+            return plist_path
+
+        elif sys.platform.startswith("linux"):
+            systemd_dir = os.path.expanduser("~/.config/systemd/user")
+            os.makedirs(systemd_dir, exist_ok=True)
+            service_path = os.path.join(systemd_dir, "asabcore-outreach.service")
+            unit_text = f"""[Unit]
+Description=ASABCore Universal Autonomous Outreach Daemon
+After=network.target
+
+[Service]
+Type=simple
+ExecStart={python_bin} {target_script} --watch
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target"""
+            with open(service_path, "w", encoding="utf-8") as f:
+                f.write(unit_text)
+            print(f"[✓] Linux systemd user service generated: {service_path}")
+            print(f"    Enable with: systemctl --user enable --now asabcore-outreach.service")
+            return service_path
+
+        elif sys.platform.startswith("win"):
+            appdata = os.environ.get("APPDATA", "")
+            if appdata:
+                startup_dir = os.path.join(appdata, r"Microsoft\Windows\Start Menu\Programs\Startup")
+                os.makedirs(startup_dir, exist_ok=True)
+                bat_path = os.path.join(startup_dir, "asabcore_outreach.bat")
+                cmd_line = '@echo off\n"' + python_bin + '" "' + target_script + '" --watch\n'
+                with open(bat_path, "w", encoding="utf-8") as f:
+                    f.write(cmd_line)
+                print(f"[✓] Windows Startup launcher generated: {bat_path}")
+                return bat_path
+
+        print("[!] Unsupported platform for automated daemon installation.")
+        return None
+
     @classmethod
     def decrypt_directory(cls, password, state_dir=STATE_DIR_NAME):
         """Decrypts all *.enc files in state_dir back to their plaintext originals."""
