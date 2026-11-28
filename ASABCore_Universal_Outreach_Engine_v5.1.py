@@ -475,6 +475,72 @@ class CrossPlatformPowerSentinel:
 MacSleepSentinel = CrossPlatformPowerSentinel
 
 
+class DesktopNotifier:
+    """Non-blocking cross-platform desktop notifications & acoustic alerts.
+
+    Supports:
+    - macOS: Native Notification Center banners via osascript with custom sounds (Hero, Glass).
+    - Windows: PowerShell toast notifications / winsound alerts.
+    - Linux: Desktop notification via notify-send + terminal acoustic bell.
+    """
+
+    def __init__(self, enabled=True):
+        self.enabled = enabled
+
+    def _async_exec(self, cmd):
+        import threading
+        def worker():
+            try:
+                subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
+            except Exception:
+                pass
+        t = threading.Thread(target=worker, daemon=True)
+        t.start()
+
+    def notify(self, title, message, sound="Hero"):
+        if not self.enabled:
+            return
+
+        clean_title = title.replace('"', '\"').replace("'", "")
+        clean_msg = message.replace('"', '\"').replace("'", "")[:200]
+
+        if sys.platform == "darwin":
+            sound_clause = f' sound name "{sound}"' if sound else ""
+            script = f'display notification "{clean_msg}" with title "{clean_title}"{sound_clause}'
+            self._async_exec(["osascript", "-e", script])
+
+        elif sys.platform.startswith("win"):
+            # PowerShell toast or balloon notification
+            ps_cmd = (
+                f"[reflection.assembly]::loadwithpartialname('System.Windows.Forms'); "
+                f"$n = New-Object System.Windows.Forms.NotifyIcon; "
+                f"$n.Icon = [System.Drawing.SystemIcons]::Information; "
+                f"$n.Visible = $True; "
+                f"$n.ShowBalloonTip(3000, '{clean_title}', '{clean_msg}', [System.Windows.Forms.ToolTipIcon]::Info)"
+            )
+            self._async_exec(["powershell", "-NoProfile", "-Command", ps_cmd])
+            try:
+                import winsound
+                winsound.Beep(1000, 200)
+            except Exception:
+                pass
+
+        elif sys.platform.startswith("linux"):
+            if shutil.which("notify-send"):
+                self._async_exec(["notify-send", clean_title, clean_msg])
+            sys.stdout.write("\a")
+            sys.stdout.flush()
+
+    def alert_hot_reply(self, sender, subject, snippet=""):
+        msg = f"From: {sender}\n{subject}"
+        if snippet:
+            msg += f"\n\"{snippet[:80]}...\""
+        self.notify("🔥 HOT PROSPECT REPLY!", msg, sound="Hero")
+
+    def alert_critical_error(self, title, error_detail):
+        self.notify(f"⚠️ {title}", str(error_detail)[:120], sound="Basso")
+
+
 class HiddenStateManager:
     """Ultra-fast, crash-proof state manager with in-memory O(1) sets and append-only journaling."""
 
