@@ -1,0 +1,22 @@
+# Python & Environment
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.env
+.venv
+env/
+venv/
+
+# macOS
+.DS_Store
+.AppleDouble
+
+# ASABCore Outreach Local State & Private Files
+.outreach_state/
+*.state
+*.log
+unsuccessful.csv
+
+# Private Owner Documentation (hidden from public viewers)
+history_release_feature.md
