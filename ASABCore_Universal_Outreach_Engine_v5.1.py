@@ -1107,6 +1107,146 @@ class StateEncryptionManager:
             count += 1
         return count
 
+
+class LocalWebDashboard:
+    """Zero-dependency local HTTP web dashboard for real-time campaign telemetry.
+
+    Serves an executive dark-mode dashboard on http://localhost:8080 (or custom port).
+    Visualizes total dispatches, delivery health, hot replies, and live activity streams
+    without requiring Flask, FastAPI, or any third-party dependencies.
+    """
+
+    def __init__(self, port=8080, base_dir="."):
+        self.port = port
+        self.base_dir = base_dir
+        self.server = None
+        self.thread = None
+
+    def _gather_metrics(self):
+        state_dir = os.path.join(self.base_dir, STATE_DIR_NAME)
+        sent_path = os.path.join(state_dir, SENT_RECIPIENTS_RECORD)
+        supp_path = os.path.join(state_dir, SUPPRESSION_LIST_RECORD)
+        hot_path = os.path.join(self.base_dir, "hot_leads.csv")
+        unsucc_path = os.path.join(self.base_dir, UNSUCCESSFUL_CSV_NAME)
+
+        total_sent = 0
+        if os.path.exists(sent_path):
+            try:
+                with open(sent_path, "r", encoding="utf-8") as f:
+                    total_sent = len(json.load(f))
+            except Exception:
+                pass
+
+        total_bounces = 0
+        if os.path.exists(supp_path):
+            try:
+                with open(supp_path, "r", encoding="utf-8") as f:
+                    total_bounces = len(json.load(f))
+            except Exception:
+                pass
+
+        hot_leads = []
+        if os.path.exists(hot_path):
+            try:
+                with open(hot_path, "r", encoding="utf-8") as f:
+                    reader = csv.reader(f)
+                    next(reader, None)
+                    for row in reader:
+                        if len(row) >= 5:
+                            hot_leads.append({"time": row[0], "sender": row[1], "subject": row[3], "snippet": row[4]})
+            except Exception:
+                pass
+
+        delivery_rate = round((total_sent / (total_sent + total_bounces) * 100), 1) if (total_sent + total_bounces) > 0 else 100.0
+
+        return {
+            "version": CURRENT_VERSION,
+            "total_sent": total_sent,
+            "total_bounces": total_bounces,
+            "delivery_rate": delivery_rate,
+            "hot_leads_count": len(hot_leads),
+            "recent_hot_leads": hot_leads[-5:],
+            "timestamp": datetime.now(timezone.utc).isoformat()
+        }
+
+    def start_background(self):
+        from http.server import HTTPServer, BaseHTTPRequestHandler
+        import threading
+
+        parent = self
+
+        class DashboardHandler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass  # Suppress console HTTP logging
+
+            def do_GET(self):
+                if self.path == "/api/stats":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps(parent._gather_metrics()).encode("utf-8"))
+                    return
+
+                metrics = parent._gather_metrics()
+                html = f"""<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8"><title>ASABCore Outreach Telemetry</title>
+  <style>
+    body {{ background: #0b0f19; color: #f3f4f6; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 0; padding: 24px; }}
+    .container {{ max-width: 960px; margin: 0 auto; }}
+    .header {{ display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #1f2937; padding-bottom: 16px; margin-bottom: 24px; }}
+    .logo {{ font-size: 20px; font-weight: 700; color: #38bdf8; letter-spacing: -0.5px; }}
+    .badge {{ background: #0369a1; color: #e0f2fe; padding: 4px 10px; border-radius: 9999px; font-size: 12px; font-weight: 600; }}
+    .grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 24px; }}
+    .card {{ background: #111827; border: 1px solid #1f2937; border-radius: 12px; padding: 18px; }}
+    .card h4 {{ margin: 0 0 6px 0; font-size: 13px; color: #9ca3af; text-transform: uppercase; }}
+    .card .val {{ font-size: 28px; font-weight: 700; color: #f9fafb; font-family: monospace; }}
+    .card .green {{ color: #4ade80; }} .card .blue {{ color: #38bdf8; }} .card .red {{ color: #f87171; }}
+    .panel {{ background: #111827; border: 1px solid #1f2937; border-radius: 12px; padding: 20px; margin-bottom: 20px; }}
+    .panel h3 {{ margin-top: 0; color: #f3f4f6; font-size: 16px; }}
+    table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
+    th, td {{ padding: 10px; text-align: left; border-bottom: 1px solid #1f2937; }}
+    th {{ color: #9ca3af; }}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="logo">⚡ ASABCore Universal Outreach Engine</div>
+      <div class="badge">v{metrics['version']} Active</div>
+    </div>
+    <div class="grid">
+      <div class="card"><h4>Total Dispatched</h4><div class="val blue">{metrics['total_sent']}</div></div>
+      <div class="card"><h4>Delivery Rate</h4><div class="val green">{metrics['delivery_rate']}%</div></div>
+      <div class="card"><h4>Bounces Filtered</h4><div class="val red">{metrics['total_bounces']}</div></div>
+      <div class="card"><h4>🔥 Hot Leads</h4><div class="val green">{metrics['hot_leads_count']}</div></div>
+    </div>
+    <div class="panel">
+      <h3>🔥 Recent Hot Prospect Replies</h3>
+      <table>
+        <thead><tr><th>Time (UTC)</th><th>Sender</th><th>Subject</th><th>Preview</th></tr></thead>
+        <tbody>
+          {"".join(f"<tr><td>{r['time'][:16]}</td><td><b>{r['sender']}</b></td><td>{r['subject']}</td><td>{r['snippet']}</td></tr>" for r in metrics['recent_hot_leads']) if metrics['recent_hot_leads'] else "<tr><td colspan='4' style='color:#6b7280;'>No prospect replies detected yet. Awaiting incoming leads.</td></tr>"}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</body>
+</html>"""
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(html.encode("utf-8"))
+
+        try:
+            self.server = HTTPServer(("127.0.0.1", self.port), DashboardHandler)
+            self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+            self.thread.start()
+            print(f"[*] Local Web Telemetry Dashboard: http://localhost:{self.port}")
+        except Exception as e:
+            print(f"[!] Warning: Could not bind local dashboard on port {self.port}: {e}")
+
     @classmethod
     def decrypt_directory(cls, password, state_dir=STATE_DIR_NAME):
         """Decrypts all *.enc files in state_dir back to their plaintext originals."""
