@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: GitHub Discussions
+    url: https://github.com/abhilashkundu/ASABCore-Autonomous-Outreach-Engine/discussions
+    about: Ask configuration questions, get help with DNS/SPF/DMARC setups, or share ideas.
