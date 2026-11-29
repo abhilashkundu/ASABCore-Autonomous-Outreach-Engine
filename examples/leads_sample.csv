@@ -1,25 +1,25 @@
 name,company,role,to,subject,body,notes
-Alex Rivers,Heavy Industry Ventures,General Partner,alex.rivers@heavyindustry-ventures.example.com,Industrial Safety Innovation & 3D Simulation,"Hi Alex,
+Alex Rivers,Heavy Industry Ventures,General Partner,alex.rivers@heavyindustry-ventures.example.com,{Industrial Safety Innovation|Zero-Headset Plant Simulators} & 3D Simulation,"{Hi|Hello|Dear} {name|there},
 
-Following up on Heavy Industry Ventures focus on plant automation, ASABCore provides a zero-headset browser simulation platform for procedural safety training.
+Following up on {company|your firm}'s focus on plant automation, ASABCore provides a zero-headset browser simulation platform for procedural safety training.
 
-Would you be open to a brief 10-minute walkthrough next week?
+Would you be open to a brief 10-minute walkthrough {next Tuesday|later this week}?
 
 Best regards,
-Abhilash",Tier 1 VC Lead
-Sarah Chen,Global Manufacturing Lab,VP Engineering,sarah.chen@globalmanufacturing-lab.example.com,Plant Floor SOP Modernization for Engineering Teams,"Hi Sarah,
+Abhilash Kundu",Tier 1 VC Lead
+Sarah Chen,Global Manufacturing Lab,VP Engineering,sarah.chen@globalmanufacturing-lab.example.com,{Plant Floor SOP Modernization|Interactive 3D Procedures} for Engineering Teams,"{Hi|Hello} {name|there},
 
-I noticed Global Manufacturing Lab work in digital twins and worker safety. ASABCore enables operations teams to author interactive 3D standard operating procedures that run in any browser with zero client installs.
+I noticed {company|your team}'s work in digital twins and worker safety. ASABCore enables operations teams to author interactive 3D standard operating procedures that run in any browser with zero client installs.
 
 Happy to share an interactive walkthrough if this aligns with your roadmap.
 
 Best regards,
-Abhilash",Industrial Digital Twin Focus
-Marcus Vance,Offshore EPC Partners,Director of Operational Safety,marcus.vance@offshore-epc-partners.example.com,Interactive 3D Safety Simulations for Field Operators,"Hi Marcus,
+Abhilash Kundu",Industrial Digital Twin Focus
+Marcus Vance,Offshore EPC Partners,Director of Operational Safety,marcus.vance@offshore-epc-partners.example.com,{Interactive 3D Safety Simulations|Zero-Hardware Digital Twins} for Field Operators,"{Hi|Hello|Greetings} {name|colleague},
 
 Traditional PDF manuals and classroom modules struggle to prepare field operators for high-consequence industrial procedures. ASABCore delivers immersive, browser-accessible 3D plant walk-throughs.
 
 Let me know if you have 10 minutes this week to take a look.
 
 Best regards,
-Abhilash",High-consequence procedural training
+Abhilash Kundu",High-consequence procedural training
