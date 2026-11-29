@@ -16,7 +16,7 @@ import hashlib
 BRAND_NAME = "ASABCore"
 BRAND_LEGAL = "Copyright © 2026 ASABCore Systems. Licensed under GNU GPLv3."
 OFFICIAL_REPO_URL = "https://github.com/abhilashkundu/ASABCore-Autonomous-Outreach-Engine"
-OFFICIAL_SCRIPT_NAME = "ASABCore_Universal_Outreach_Engine_v5.1.py"
+OFFICIAL_SCRIPT_NAME = "ASABCore_Universal_Outreach_Engine_v7.5.py"
 
 # Cryptographic hash anchor for the brand identifier tokens
 _CANONICAL_BRAND_HASH = hashlib.sha256(f"{BRAND_NAME}:{BRAND_LEGAL}:{OFFICIAL_REPO_URL}".encode("utf-8")).hexdigest()
