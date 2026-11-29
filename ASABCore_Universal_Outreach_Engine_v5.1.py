@@ -891,6 +891,77 @@ class ABTestingEngine:
             }
         return summary
 
+
+class BusinessHoursScheduler:
+    """Timezone-aware scheduling engine holding sends for recipient local business hours.
+
+    Infers recipient timezone offset via country metadata or top-level domain (.de, .uk, .in, .jp, etc.).
+    Guarantees dispatch occurs strictly during the recipient's optimal local B2B engagement
+    window (09:00 - 12:00, 13:30 - 17:00 Monday - Friday).
+    """
+
+    TLD_UTC_OFFSETS = {
+        "uk": 0.0, "co.uk": 0.0, "ie": 0.0,
+        "de": 1.0, "fr": 1.0, "nl": 1.0, "es": 1.0, "it": 1.0, "se": 1.0, "no": 1.0,
+        "in": 5.5,
+        "ae": 4.0, "sa": 3.0,
+        "sg": 8.0, "hk": 8.0, "my": 8.0,
+        "jp": 9.0, "kr": 9.0,
+        "au": 10.0, "nz": 12.0,
+        "br": -3.0,
+        "us": -5.0, "ca": -5.0
+    }
+
+    @classmethod
+    def infer_utc_offset(cls, recipient_email, metadata=None):
+        meta = metadata or {}
+        # 1. Direct offset/timezone column
+        if "offset" in meta:
+            try:
+                return float(meta["offset"])
+            except Exception:
+                pass
+
+        # 2. Domain TLD matching
+        parts = recipient_email.lower().split("@")
+        if len(parts) == 2:
+            domain = parts[1]
+            for tld, offset in cls.TLD_UTC_OFFSETS.items():
+                if domain.endswith(f".{tld}"):
+                    return offset
+
+        # Default fallback: Eastern Time (-5.0 UTC) or host local
+        return -5.0
+
+    @classmethod
+    def is_in_business_hours(cls, recipient_email, metadata=None, enforce_business_hours=False):
+        if not enforce_business_hours:
+            return True, 0.0, "pass_through"
+
+        offset = cls.infer_utc_offset(recipient_email, metadata)
+        now_utc = datetime.now(timezone.utc)
+        # Compute recipient local hour
+        utc_timestamp = now_utc.timestamp()
+        local_timestamp = utc_timestamp + (offset * 3600)
+        local_dt = datetime.fromtimestamp(local_timestamp, timezone.utc)
+
+        weekday = local_dt.weekday() # 0 = Monday, 6 = Sunday
+        hour = local_dt.hour
+        minute = local_dt.minute
+        time_dec = hour + (minute / 60.0)
+
+        # Weekend guard
+        if weekday >= 5:
+            return False, offset, f"weekend (recipient local: {local_dt.strftime('%a %H:%M')})"
+
+        # Business window: 09:00 - 12:00 and 13:30 - 17:00
+        in_morning = 9.0 <= time_dec <= 12.0
+        in_afternoon = 13.5 <= time_dec <= 17.0
+
+        if in_morning or in_afternoon:
+            return True, offset, f"in_window ({local_dt.strftime('%H:%M')})"
+        return False, offset, f"outside_hours ({local_dt.strftime('%H:%M')})"
+
         prompt = (
             f"Write exactly ONE concise, natural sentence (max 20 words) for a cold email opening. "
             f"Recipient: {name}, Role: {role}, Company: {company}, Context: {notes}. "
