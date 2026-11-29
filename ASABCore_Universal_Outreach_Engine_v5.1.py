@@ -79,6 +79,7 @@ import subprocess
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.utils import formatdate, make_msgid
+from datetime import datetime, timezone
 
 # --- VERSION & BRAND ANCHORS ---
 CURRENT_VERSION = "5.2.1"
@@ -423,6 +424,9 @@ class HiddenStateManager:
         self.journal_path = os.path.join(self.state_dir, JOURNAL_LOG_RECORD)
         self.log_path = os.path.join(self.state_dir, EXECUTION_LOG_FILE)
         self.unsuccessful_csv_path = os.path.join(self.base_dir, UNSUCCESSFUL_CSV_NAME)
+        self.replies_csv_path = os.path.join(self.base_dir, "replies.csv")
+        self.ooo_csv_path = os.path.join(self.base_dir, "out_of_office.csv")
+        self.replied_recipients = set()
 
         self.processed_files = self._load_json(self.processed_files_path)
         self.sent_recipients = self._load_json(self.sent_recipients_path)
@@ -633,6 +637,37 @@ class HiddenStateManager:
     def is_recipient_sent(self, email_addr):
         """Blazing-fast O(1) in-memory check."""
         return email_addr.strip().lower() in self.sent_recipients_set
+
+    def record_human_reply(self, sender_email, subject, source_batch="", preview=""):
+        clean_email = sender_email.strip().lower()
+        self.replied_recipients.add(clean_email)
+        timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        write_header = not os.path.exists(self.replies_csv_path) or os.path.getsize(self.replies_csv_path) == 0
+        try:
+            with open(self.replies_csv_path, "a", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                if write_header:
+                    writer.writerow(["timestamp", "sender_email", "subject", "source_batch", "preview"])
+                writer.writerow([timestamp, clean_email, subject, source_batch, preview[:200]])
+            self.log(f"HUMAN_REPLY_RECORDED: {clean_email} | Subject: {subject[:40]}")
+        except Exception as e:
+            self.log(f"ERROR: could not record human reply: {e}")
+
+    def record_auto_reply(self, sender_email, subject, source_batch="", notes=""):
+        clean_email = sender_email.strip().lower()
+        timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        write_header = not os.path.exists(self.ooo_csv_path) or os.path.getsize(self.ooo_csv_path) == 0
+        try:
+            with open(self.ooo_csv_path, "a", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                if write_header:
+                    writer.writerow(["timestamp", "sender_email", "subject", "source_batch", "notes"])
+                writer.writerow([timestamp, clean_email, subject, source_batch, notes])
+        except Exception:
+            pass
+
+    def is_recipient_replied(self, email_addr):
+        return str(email_addr).strip().lower() in self.replied_recipients
 
     def is_recipient_suppressed(self, email_addr):
         """Blazing-fast O(1) in-memory check for exact email or domain suppression."""
@@ -1204,6 +1239,121 @@ class UniversalInboxAuditor:
             except Exception:
                 pass
             self.imap_conn = None
+
+    def audit_inbox_interactions(self, sent_recipients_set=None, source_file_name=""):
+        """
+        Deep IMAP interaction audit: categorizes incoming messages into:
+        1. Bounces (permanent delivery failures) -> suppresses & auto-purges
+        2. Auto-Replies (Out of Office / vacation notices) -> logs to out_of_office.csv
+        3. Human Replies (actual prospect engagement) -> logs to replies.csv & flags alerts!
+        """
+        if not self.client:
+            return {"bounces": [], "auto_replies": [], "human_replies": []}, "Not connected to IMAP"
+
+        sent_set = {s.lower().strip() for s in (sent_recipients_set or set())}
+        interactions = {"bounces": [], "auto_replies": [], "human_replies": []}
+
+        try:
+            self.client.select("INBOX")
+            status, data = self.client.search(None, 'ALL')
+            if status != "OK" or not data or not data[0]:
+                return interactions, None
+
+            msg_ids = data[0].split()
+            target_ids = msg_ids[-100:] if len(msg_ids) > 100 else msg_ids
+            bounce_purge_ids = []
+
+            for mid in reversed(target_ids):
+                try:
+                    res, msg_data = self.client.fetch(mid, '(BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT DATE IN-REPLY-TO REFERENCES AUTO-SUBMITTED X-AUTOREPLY)])')
+                    if res != "OK" or not msg_data:
+                        continue
+
+                    raw_header = msg_data[0][1] if isinstance(msg_data[0], tuple) else b""
+                    h_text = raw_header.decode("utf-8", errors="ignore")
+
+                    sender = ""
+                    m_from = re.search(r"^From:[ \t]*(.+)$", h_text, re.MULTILINE | re.IGNORECASE)
+                    if m_from:
+                        sender = m_from.group(1).strip()
+                    sender_email = ""
+                    m_email = re.search(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+", sender)
+                    if m_email:
+                        sender_email = m_email.group(0).lower()
+
+                    subject = ""
+                    m_sub = re.search(r"^Subject:[ \t]*(.+)$", h_text, re.MULTILINE | re.IGNORECASE)
+                    if m_sub:
+                        subject = m_sub.group(1).strip()
+
+                    # 1. Detect Mailer Bounces
+                    is_bounce = False
+                    for b_pat in ["mailer-daemon", "postmaster", "delivery status", "failure notice", "undeliverable"]:
+                        if b_pat in sender.lower() or b_pat in subject.lower():
+                            is_bounce = True
+                            break
+
+                    if is_bounce:
+                        res_full, full_data = self.client.fetch(mid, '(RFC822)')
+                        if res_full == "OK" and full_data:
+                            full_raw = full_data[0][1] if isinstance(full_data[0], tuple) else b""
+                            msg_obj = email.message_from_bytes(full_raw)
+                            parsed_b = self._parse_bounce_message(msg_obj)
+                            if parsed_b:
+                                interactions["bounces"].append(parsed_b)
+                                bounce_purge_ids.append(mid)
+                        continue
+
+                    # 2. Detect Out-of-Office / Auto-Replies
+                    is_auto = False
+                    if "auto-submitted: auto-replied" in h_text.lower() or "x-autoreply:" in h_text.lower():
+                        is_auto = True
+                    for a_pat in ["out of office", "automatic reply", "autoreply", "away from office", "vacation notice"]:
+                        if a_pat in subject.lower():
+                            is_auto = True
+                            break
+
+                    if is_auto:
+                        interactions["auto_replies"].append({
+                            "sender": sender_email or sender,
+                            "subject": subject,
+                            "date": datetime.now().isoformat()
+                        })
+                        continue
+
+                    # 3. Detect Genuine Human Replies
+                    is_human_reply = False
+                    if sender_email and sender_email in sent_set:
+                        is_human_reply = True
+                    elif "in-reply-to:" in h_text.lower() or (subject.lower().startswith("re:") and sender_email):
+                        if sender_email and any(s_domain in sender_email for s_domain in [s.split("@")[-1] for s in sent_set if "@" in s]):
+                            is_human_reply = True
+
+                    if is_human_reply:
+                        interactions["human_replies"].append({
+                            "sender": sender_email or sender,
+                            "subject": subject,
+                            "date": datetime.now().isoformat()
+                        })
+
+                except Exception:
+                    continue
+
+            for b_mid in bounce_purge_ids:
+                try:
+                    self.client.store(b_mid, '+FLAGS', '(\\Deleted)')
+                except Exception:
+                    pass
+            if bounce_purge_ids:
+                try:
+                    self.client.expunge()
+                except Exception:
+                    pass
+
+            return interactions, None
+
+        except Exception as e:
+            return interactions, str(e)
 
     def audit_and_purge_bounces(self, source_file_name=""):
         """Scans Inbox for bounce messages, extracts failed leads in batched requests, and purges them."""
