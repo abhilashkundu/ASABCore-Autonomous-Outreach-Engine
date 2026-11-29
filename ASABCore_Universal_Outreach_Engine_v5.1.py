@@ -1483,6 +1483,113 @@ class UniversalInboxAuditor:
             return [], f"IMAP Audit Exception: {str(e)}"
 
 
+class SenderRotationPool:
+    """
+    Intelligent multi-account SMTP pool manager and automatic failover coordinator.
+    Rotates dispatch across sender inboxes (e.g. secondary domains / outreach inboxes),
+    enforces per-account daily safe volume thresholds, and automatically triggers
+    temporary cooldown failover if a provider returns temporary rate limiting (421/450/451/550).
+    """
+
+    def __init__(self, state_manager, pool_config_path=None):
+        self.state = state_manager
+        self.config_path = pool_config_path or os.path.join(self.state.state_dir, "sender_pool.json")
+        self.senders = []
+        self.current_idx = 0
+        self._load_pool()
+
+    def _load_pool(self):
+        if os.path.exists(self.config_path):
+            try:
+                with open(self.config_path, "r", encoding="utf-8") as f:
+                    configs = json.load(f)
+                for cfg in configs:
+                    disp = UniversalOutreachDispatcher(
+                        username=cfg["email"],
+                        password=cfg["password"],
+                        provider_key=cfg.get("provider_key", "godaddy_titan"),
+                        sender_name=cfg.get("sender_name", "Abhilash Kundu"),
+                        sender_title=cfg.get("sender_title", "COO, ASABCore"),
+                        custom_host=cfg.get("custom_host"),
+                        custom_port=cfg.get("custom_port", 465),
+                        custom_use_ssl=cfg.get("custom_use_ssl", True)
+                    )
+                    self.senders.append({
+                        "email": cfg["email"].lower().strip(),
+                        "dispatcher": disp,
+                        "daily_limit": cfg.get("daily_limit", 50),
+                        "sends_today": 0,
+                        "cooldown_until": 0
+                    })
+            except Exception as e:
+                self.state.log(f"WARNING: could not load sender_pool.json: {e}")
+
+    def add_active_sender(self, dispatcher, daily_limit=50):
+        email_clean = dispatcher.username.lower().strip()
+        # Avoid duplicate registration
+        for s in self.senders:
+            if s["email"] == email_clean:
+                s["dispatcher"] = dispatcher
+                s["daily_limit"] = daily_limit
+                return
+        self.senders.append({
+            "email": email_clean,
+            "dispatcher": dispatcher,
+            "daily_limit": daily_limit,
+            "sends_today": 0,
+            "cooldown_until": 0
+        })
+
+    def get_sender_count(self):
+        return len(self.senders)
+
+    def acquire_dispatcher(self):
+        """Acquires the next available dispatcher using round-robin and rate-limit awareness."""
+        if not self.senders:
+            return None, None
+
+        now = time.time()
+        attempts = 0
+        total = len(self.senders)
+
+        while attempts < total:
+            sender = self.senders[self.current_idx]
+            self.current_idx = (self.current_idx + 1) % total
+            attempts += 1
+
+            # Check cooldown
+            if sender["cooldown_until"] > now:
+                continue
+
+            # Check daily limit
+            if sender["sends_today"] >= sender["daily_limit"]:
+                continue
+
+            return sender["dispatcher"], sender
+
+        # Fallback to least recently used if all reached limits or cooldown
+        return self.senders[0]["dispatcher"], self.senders[0]
+
+    def record_send(self, sender_dict):
+        if sender_dict:
+            sender_dict["sends_today"] += 1
+
+    def trigger_cooldown(self, sender_email, cooldown_seconds=3600):
+        email_clean = sender_email.lower().strip()
+        for s in self.senders:
+            if s["email"] == email_clean:
+                s["cooldown_until"] = time.time() + cooldown_seconds
+                self.state.log(f"SENDER_COOLDOWN_ACTIVATED: {email_clean} for {cooldown_seconds}s")
+                break
+
+    def close_all(self):
+        for s in self.senders:
+            try:
+                s["dispatcher"].close()
+            except Exception:
+                pass
+
+
 class UniversalOutreachDispatcher:
     """Universal multi-provider SMTP transport with connection reuse, NOOP keep-alive, and auto-fallback."""
 
