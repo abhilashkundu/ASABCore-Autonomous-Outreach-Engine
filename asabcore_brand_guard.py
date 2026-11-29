@@ -16,7 +16,8 @@ import hashlib
 BRAND_NAME = "ASABCore"
 BRAND_LEGAL = "Copyright © 2026 ASABCore Systems. Licensed under GNU GPLv3."
 OFFICIAL_REPO_URL = "https://github.com/abhilashkundu/ASABCore-Autonomous-Outreach-Engine"
-OFFICIAL_SCRIPT_NAME = "ASABCore_Universal_Outreach_Engine_v7.5.py"
+OFFICIAL_SCRIPT_NAME = "ASABCore_Universal_Outreach_Engine_v7.5.1.py"
+OFFICIAL_WEBSITE_URL = "https://asabcore.com"
 
 # Cryptographic hash anchor for the brand identifier tokens
 _CANONICAL_BRAND_HASH = hashlib.sha256(f"{BRAND_NAME}:{BRAND_LEGAL}:{OFFICIAL_REPO_URL}".encode("utf-8")).hexdigest()
@@ -56,6 +57,7 @@ def _halt_on_tamper(detail_msg):
     sys.stderr.write(f" {border}\n")
     sys.stderr.write(f" Reason: {detail_msg}\n\n")
     sys.stderr.write(f" The official {BRAND_NAME} engine requires unmodified brand integrity.\n")
+    sys.stderr.write(f" Official Website: {OFFICIAL_WEBSITE_URL}\n")
     sys.stderr.write(f" Please restore the original untampered release from:\n")
     sys.stderr.write(f" -> {OFFICIAL_REPO_URL}\n")
     sys.stderr.write(f"{border}\n\n")
