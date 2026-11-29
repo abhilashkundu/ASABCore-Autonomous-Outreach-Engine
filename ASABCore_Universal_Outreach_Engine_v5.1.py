@@ -303,6 +303,8 @@ class MacSleepSentinel:
         self.process = None
         self.pmset_engaged = False
         self._registered_cleanup = False
+        self.prior_disablesleep = None
+        self.prior_sleep_value = None
 
     def _ensure_cleanup_handlers(self):
         if not self._registered_cleanup:
@@ -348,9 +350,16 @@ class MacSleepSentinel:
         # This keeps the MacBook executing with the lid shut even if the charger is unplugged
         if shutil.which("pmset") and shutil.which("sudo"):
             try:
-                # Check current pmset status
+                # Check current pmset status and record baseline power configuration
                 res = subprocess.run(["pmset", "-g"], capture_output=True, text=True, timeout=2)
-                if "disablesleep" in res.stdout and re.search(r"disablesleep\s+1", res.stdout):
+                m_ds = re.search(r"disablesleep\s+(\d+)", res.stdout)
+                if m_ds:
+                    self.prior_disablesleep = m_ds.group(1)
+                m_sl = re.search(r"^\s*sleep\s+(\d+)", res.stdout, re.MULTILINE)
+                if m_sl:
+                    self.prior_sleep_value = m_sl.group(1)
+
+                if self.prior_disablesleep == "1":
                     print("[*] macOS Closed-Lid Persistence: Already Active in OS (disablesleep=1)")
                     return
 
@@ -387,11 +396,12 @@ class MacSleepSentinel:
                 pass
             self.process = None
 
-        # 2. Restore pmset disablesleep to 0 if we altered it
+        # 2. Restore exact prior pmset sleep state if we altered it
         if self.pmset_engaged and sys.platform == "darwin" and shutil.which("pmset"):
+            restore_target = self.prior_disablesleep if self.prior_disablesleep is not None else "0"
             try:
-                subprocess.run(["sudo", "-n", "pmset", "-a", "disablesleep", "0"], capture_output=True, timeout=3)
-                print("\n[*] macOS Power Management restored: normal sleep re-enabled.")
+                subprocess.run(["sudo", "-n", "pmset", "-a", "disablesleep", restore_target], capture_output=True, timeout=3)
+                print(f"\n[*] macOS Power Management restored: disablesleep reverted to prior state ({restore_target}).")
             except Exception:
                 pass
             self.pmset_engaged = False
