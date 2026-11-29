@@ -1537,16 +1537,18 @@ class TerminalUI:
 
     @classmethod
     def banner(cls):
-        print(f"{cls.C_BOLD}{cls.C_CYAN}+------------------------------------------------------------------------------+{cls.C_RESET}")
-        print(f"{cls.C_BOLD}{cls.C_CYAN}|     _    ____    _    ____   ____ ___  ____  _____                           |{cls.C_RESET}")
-        print(f"{cls.C_BOLD}{cls.C_CYAN}|    / \\  / ___|  / \\  | __ ) / ___/ _ \\|  _ \\| ____|                          |{cls.C_RESET}")
-        print(f"{cls.C_BOLD}{cls.C_CYAN}|   / _ \\ \\___ \\ / _ \\ |  _ \\| |  | | | | |_) |  _|                            |{cls.C_RESET}")
-        print(f"{cls.C_BOLD}{cls.C_CYAN}|  / ___ \\ ___) / ___ \\| |_) | |__| |_| |  _ <| |___                           |{cls.C_RESET}")
-        print(f"{cls.C_BOLD}{cls.C_CYAN}| /_/   \\_\\____/_/   \\_\\____/ \\____\\___/|_| \\_\\_____|                          |{cls.C_RESET}")
-        print(f"{cls.C_BOLD}{cls.C_CYAN}|                                                                              |{cls.C_RESET}")
-        print(f"{cls.C_BOLD}{cls.C_WHITE}|                    UNIVERSAL OUTREACH ENGINE (v5.1.0)                        |{cls.C_RESET}")
-        print(f"{cls.C_DIM}{cls.C_CYAN}|   [⚡] Universal SMTP • IMAP Bounce Shield • GitHub Auto-Updater • GPL-3.0    |{cls.C_RESET}")
-        print(f"{cls.C_BOLD}{cls.C_CYAN}+------------------------------------------------------------------------------+{cls.C_RESET}")
+        print(f"{cls.C_BOLD}{cls.C_CYAN}╭──────────────────────────────────────────────────────────────────────────────╮{cls.C_RESET}")
+        print(f"{cls.C_BOLD}{cls.C_CYAN}│                                                                              │{cls.C_RESET}")
+        print(f"{cls.C_BOLD}{cls.C_CYAN}│               ___   _____ ___    ____  __________  ____  ______              │{cls.C_RESET}")
+        print(f"{cls.C_BOLD}{cls.C_CYAN}│              /   | / ___//   |  / __ )/ ____/ __ \\/ __ \\/ ____/              │{cls.C_RESET}")
+        print(f"{cls.C_BOLD}{cls.C_CYAN}│             / /| | \\__ \\/ /| | / __  / /   / / / / /_/ / __/                 │{cls.C_RESET}")
+        print(f"{cls.C_BOLD}{cls.C_CYAN}│            / ___ |___/ / ___ |/ /_/ / /___/ /_/ / _, _/ /___                 │{cls.C_RESET}")
+        print(f"{cls.C_BOLD}{cls.C_CYAN}│            /_/  |_/____/_/  |_/_____/\\____/\\____/_/ |_/_____/                │{cls.C_RESET}")
+        print(f"{cls.C_BOLD}{cls.C_CYAN}│                                                                              │{cls.C_RESET}")
+        print(f"{cls.C_BOLD}{cls.C_WHITE}│              A S A B C O R E   U N I V E R S A L   E N G I N E               │{cls.C_RESET}")
+        print(f"{cls.C_DIM}{cls.C_CYAN}│       [*] Universal SMTP | IMAP Shield | GitHub Auto-Updater | GPL-3.0       │{cls.C_RESET}")
+        print(f"{cls.C_BOLD}{cls.C_CYAN}│                                                                              │{cls.C_RESET}")
+        print(f"{cls.C_BOLD}{cls.C_CYAN}╰──────────────────────────────────────────────────────────────────────────────╯{cls.C_RESET}")
 
     @classmethod
     def animate_brand_intro(cls):
@@ -1556,20 +1558,22 @@ class TerminalUI:
             return
 
         logo_lines = [
-            "|     _    ____    _    ____   ____ ___  ____  _____                           |",
-            "|    / \\  / ___|  / \\  | __ ) / ___/ _ \\|  _ \\| ____|                          |",
-            "|   / _ \\ \\___ \\ / _ \\ |  _ \\| |  | | | | |_) |  _|                            |",
-            "|  / ___ \\ ___) / ___ \\| |_) | |__| |_| |  _ <| |___                           |",
-            "| /_/   \\_\\____/_/   \\_\\____/ \\____\\___/|_| \\_\\_____|                          |"
+            "│               ___   _____ ___    ____  __________  ____  ______              │",
+            "│              /   | / ___//   |  / __ )/ ____/ __ \\/ __ \\/ ____/              │",
+            "│             / /| | \\__ \\/ /| | / __  / /   / / / / /_/ / __/                 │",
+            "│            / ___ |___/ / ___ |/ /_/ / /___/ /_/ / _, _/ /___                 │",
+            "│            /_/  |_/____/_/  |_/_____/\\____/\\____/_/ |_/_____/                │"
         ]
         try:
-            print(f"{cls.C_BOLD}{cls.C_CYAN}+------------------------------------------------------------------------------+{cls.C_RESET}")
+            print(f"{cls.C_BOLD}{cls.C_CYAN}╭──────────────────────────────────────────────────────────────────────────────╮{cls.C_RESET}")
+            print(f"{cls.C_BOLD}{cls.C_CYAN}│                                                                              │{cls.C_RESET}")
             for line in logo_lines:
                 print(f"{cls.C_BOLD}{cls.C_CYAN}{line}{cls.C_RESET}")
-            print(f"{cls.C_BOLD}{cls.C_CYAN}|                                                                              |{cls.C_RESET}")
-            print(f"{cls.C_BOLD}{cls.C_WHITE}|                    UNIVERSAL OUTREACH ENGINE (v5.1.0)                        |{cls.C_RESET}")
-            print(f"{cls.C_DIM}{cls.C_CYAN}|   [⚡] Universal SMTP • IMAP Bounce Shield • GitHub Auto-Updater • GPL-3.0    |{cls.C_RESET}")
-            print(f"{cls.C_BOLD}{cls.C_CYAN}+------------------------------------------------------------------------------+{cls.C_RESET}")
+            print(f"{cls.C_BOLD}{cls.C_CYAN}│                                                                              │{cls.C_RESET}")
+            print(f"{cls.C_BOLD}{cls.C_WHITE}│              A S A B C O R E   U N I V E R S A L   E N G I N E               │{cls.C_RESET}")
+            print(f"{cls.C_DIM}{cls.C_CYAN}│       [*] Universal SMTP | IMAP Shield | GitHub Auto-Updater | GPL-3.0       │{cls.C_RESET}")
+            print(f"{cls.C_BOLD}{cls.C_CYAN}│                                                                              │{cls.C_RESET}")
+            print(f"{cls.C_BOLD}{cls.C_CYAN}╰──────────────────────────────────────────────────────────────────────────────╯{cls.C_RESET}")
         except Exception:
             cls.banner()
 
