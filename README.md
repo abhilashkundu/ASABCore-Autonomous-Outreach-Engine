@@ -1,28 +1,34 @@
-# ⚡ ASABCore Universal Outreach Engine (v5.1)
+<p align="center">
+  <img src="assets/banner.svg" alt="ASABCore Universal Outreach Engine" width="100%" />
+</p>
 
-[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
-[![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
-[![Engine: Universal SMTP/IMAP](https://img.shields.io/badge/Engine-Universal_SMTP%2FIMAP-cyan.svg)]()
-[![Repository: GitHub](https://img.shields.io/badge/GitHub-ASABCore--Autonomous--Outreach--Engine-black?logo=github)](https://github.com/abhilashkundu/ASABCore-Autonomous-Outreach-Engine)
+<p align="center">
+  <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.8+-blue.svg" alt="Python 3.8+" /></a>
+  <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL-3.0" /></a>
+  <img src="https://img.shields.io/badge/Engine-Universal_SMTP%2FIMAP-cyan.svg" alt="Engine" />
+  <a href="https://github.com/abhilashkundu/ASABCore-Autonomous-Outreach-Engine/releases/tag/v5.1.0"><img src="https://img.shields.io/badge/Release-v5.1.0-brightgreen.svg" alt="Release v5.1.0" /></a>
+  <img src="https://img.shields.io/badge/Deliverability-Grade_A+-emerald.svg" alt="Health" />
+</p>
 
-> **Autonomous, anti-bot email outreach engine with interactive terminal UI, universal provider support (Titan, Microsoft 365, Google Workspace, Yahoo, Zoho, cPanel, Custom), real-time DNS & domain reputation auditor (Score / 100), automated best-setting recommendations, instant revert-and-fix controls, batched IMAP bounce harvesting, and free GitHub-powered auto-updating.**
+<p align="center">
+  <strong>Autonomous, anti-bot email outreach engine with interactive terminal UI, universal provider support (Titan, Microsoft 365, Google Workspace, Yahoo, Zoho, cPanel, Custom), real-time DNS & domain reputation auditor (Score / 100), automated best-setting recommendations, instant revert-and-fix controls, batched IMAP bounce harvesting, and free GitHub-powered auto-updating.</strong>
+</p>
 
 ---
 
 ## 🌟 Key Highlights in v5.1
 
-```
-╭──────────────────────────────────────────────────────────────────────────────╮
-│        █████╗ ███████╗ █████╗ ██████╗  ██████╗ ██████╗ ██████╗ ███████╗      │
-│       ██╔══██╗██╔════╝██╔══██╗██╔══██╗██╔════╝██╔═══██╗██╔══██╗██╔════╝      │
-│       ███████║███████╗███████║██████╔╝██║     ██║   ██║██████╔╝█████╗        │
-│       ██╔══██║╚════██║██╔══██║██╔══██╗██║     ██║   ██║██╔══██╗██╔══╝        │
-│       ██║  ██║███████║██║  ██║██████╔╝╚██████╗╚██████╔╝██║  ██║███████╗      │
-│                                                                              │
-│                A S A B C O R E   O U T R E A C H   E N G I N E               │
-│  [⚡] Universal SMTP • IMAP Bounce Shield • GitHub Auto-Updater • v5.1.0       │
-│  Repo: github.com/abhilashkundu/ASABCore-Autonomous-Outreach-Engine • GPLv3 │
-╰──────────────────────────────────────────────────────────────────────────────╯
+```text
++------------------------------------------------------------------------------+
+|     _    ____    _    ____   ____ ___  ____  _____                           |
+|    / \  / ___|  / \  | __ ) / ___/ _ \|  _ \| ____|                          |
+|   / _ \ \___ \ / _ \ |  _ \| |  | | | | |_) |  _|                            |
+|  / ___ \ ___) / ___ \| |_) | |__| |_| |  _ <| |___                           |
+| /_/   \_\____/_/   \_\____/ \____\___/|_| \_\_____|                          |
+|                                                                              |
+|                    UNIVERSAL OUTREACH ENGINE (v5.1.0)                        |
+|   [⚡] Universal SMTP • IMAP Bounce Shield • GitHub Auto-Updater • GPL-3.0    |
++------------------------------------------------------------------------------+
 ```
 
 1. **Free GitHub Auto-Updater & Version Manager (NEW in v5.1)**
@@ -83,7 +89,7 @@ cd ASABCore-Autonomous-Outreach-Engine
 ### 2. Interactive Mode (Recommended)
 Simply run the script with Python 3:
 ```bash
-python3 titan_mailer_modular.py
+python3 ASABCore_Universal_Outreach_Engine_v5.1.py
 ```
 The interactive wizard will launch automatically, guide you through options with Pros and Cons, and perform pre-flight checks.
 
@@ -91,10 +97,10 @@ The interactive wizard will launch automatically, guide you through options with
 To check if a newer version is available on GitHub:
 ```bash
 # Check update and view changelog
-python3 titan_mailer_modular.py --check-update
+python3 ASABCore_Universal_Outreach_Engine_v5.1.py --check-update
 
 # Automatically download and install latest release
-python3 titan_mailer_modular.py --update
+python3 ASABCore_Universal_Outreach_Engine_v5.1.py --update
 ```
 Or simply press `[U]` in the interactive pre-flight review screen.
 
@@ -104,7 +110,7 @@ Or simply press `[U]` in the interactive pre-flight review screen.
 
 The engine uses GitHub's public REST API (`https://api.github.com/repos/abhilashkundu/ASABCore-Autonomous-Outreach-Engine/releases/latest`) to check for updates:
 
-```
+```text
 [User runs script]
        │
        ▼
@@ -123,7 +129,7 @@ The engine uses GitHub's public REST API (`https://api.github.com/repos/abhilash
 ```
 
 ### Safety Features in the Auto-Updater:
-1. **Automatic Backup**: Before replacing the current script, creates `titan_mailer_modular.py.bak`.
+1. **Automatic Backup**: Before replacing the current script, creates `ASABCore_Universal_Outreach_Engine_v5.1.py.bak`.
 2. **Syntax Verification**: Runs Python Abstract Syntax Tree (`ast.parse`) validation on downloaded code before overwriting.
 3. **Brand Integrity Check**: Validates ASABCore cryptographic anchors to prevent corrupt or hijacked downloads.
 4. **Atomic Swap**: Uses `os.replace` for crash-proof file updating.
@@ -135,13 +141,13 @@ The engine uses GitHub's public REST API (`https://api.github.com/repos/abhilash
 Releasing a new update for your users takes 4 simple steps:
 
 1. **Bump Version in Code**:
-   In `titan_mailer_modular.py`, update:
+   In `ASABCore_Universal_Outreach_Engine_v5.1.py`, update:
    ```python
    CURRENT_VERSION = "5.2.0"
    ```
 2. **Commit and Push to GitHub**:
    ```bash
-   git add titan_mailer_modular.py
+   git add ASABCore_Universal_Outreach_Engine_v5.1.py
    git commit -m "release: v5.2.0"
    git push origin main
    ```
@@ -151,7 +157,6 @@ Releasing a new update for your users takes 4 simple steps:
    - **Choose a tag**: Type `v5.2.0` and click "Create new tag on publish".
    - **Release title**: e.g., `v5.2.0 - Performance & Enhanced Deliverability`.
    - **Description**: Write bullet points of what's new. (This is the exact changelog that will be displayed in the terminal for users!)
-   - *(Optional)* Attach `titan_mailer_modular.py` as an asset file, or let the updater pull directly from the release tag.
 4. **Click "Publish release"**:
    - Done! Every user running the script will now be notified of `v5.2.0`, see your changelog, and can update with 1 click.
 
