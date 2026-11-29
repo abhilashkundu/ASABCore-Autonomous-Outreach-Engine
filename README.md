@@ -7,7 +7,7 @@
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL-3.0" /></a>
   <img src="https://img.shields.io/badge/Engine-Universal_SMTP%2FIMAP-cyan.svg" alt="Engine" />
   <a href="https://github.com/abhilashkundu/ASABCore-Autonomous-Outreach-Engine/discussions"><img src="https://img.shields.io/badge/Discussions-Active-purple.svg" alt="Discussions" /></a>
-  <a href="https://github.com/abhilashkundu/ASABCore-Autonomous-Outreach-Engine/releases/tag/v7.0.0"><img src="https://img.shields.io/badge/Release-v7.0.0-brightgreen.svg" alt="Release v7.0.0" /></a>
+  <a href="https://github.com/abhilashkundu/ASABCore-Autonomous-Outreach-Engine/releases/tag/v7.5.0"><img src="https://img.shields.io/badge/Release-v7.5.0-brightgreen.svg" alt="Release v7.0.0" /></a>
   <img src="https://img.shields.io/badge/Deliverability-Grade_A+-emerald.svg" alt="Health" />
 </p>
 
@@ -17,7 +17,7 @@
 
 ---
 
-## 🌟 Key Innovations in v7.0.0 (Autonomous Intelligence Suite)
+## 🌟 Key Innovations in v7.5.0 (Autonomous AI & Multi-Agent Intelligence Suite)
 
 1. **Instant Webhook Alerts**: Asynchronously pushes real-time prospect engagement notifications to Slack, Discord, or webhook gateways the second an investor or client replies.
 2. **AI First-Line Personalizer**: Integrates with local Ollama or OpenAI-compatible endpoints to generate tailored icebreakers per prospect without cloud vendor lock-in.
@@ -44,30 +44,46 @@ git clone https://github.com/abhilashkundu/ASABCore-Autonomous-Outreach-Engine.g
 cd ASABCore-Autonomous-Outreach-Engine
 
 # Launch interactive terminal setup wizard
-python3 ASABCore_Universal_Outreach_Engine_v5.1.py
+python3 ASABCore_Universal_Outreach_Engine_v7.5.py
 ```
 
 ### 2. CLI Modes & Telemetry Flags
 ```bash
 # Launch Zero-Dependency Web Dashboard on http://localhost:8080
-python3 ASABCore_Universal_Outreach_Engine_v5.1.py --dashboard
+python3 ASABCore_Universal_Outreach_Engine_v7.5.py --dashboard
 
 # Run in Autonomous Folder Watcher mode
-python3 ASABCore_Universal_Outreach_Engine_v5.1.py --watch ./incoming_leads
+python3 ASABCore_Universal_Outreach_Engine_v7.5.py --watch ./incoming_leads
 
 # Run comprehensive system performance, deliverability & security self-audit
-python3 ASABCore_Universal_Outreach_Engine_v5.1.py --audit
+python3 ASABCore_Universal_Outreach_Engine_v7.5.py --audit
 
 # Install persistent headless background service
-python3 ASABCore_Universal_Outreach_Engine_v5.1.py --install-daemon
+python3 ASABCore_Universal_Outreach_Engine_v7.5.py --install-daemon
 
 # Encrypt / Decrypt local state files at rest
-python3 ASABCore_Universal_Outreach_Engine_v5.1.py --encrypt-state
-python3 ASABCore_Universal_Outreach_Engine_v5.1.py --decrypt-state
+python3 ASABCore_Universal_Outreach_Engine_v7.5.py --encrypt-state
+python3 ASABCore_Universal_Outreach_Engine_v7.5.py --decrypt-state
 
 # Check for updates or auto-upgrade from GitHub Releases
-python3 ASABCore_Universal_Outreach_Engine_v5.1.py --check-update
-python3 ASABCore_Universal_Outreach_Engine_v5.1.py --update
+python3 ASABCore_Universal_Outreach_Engine_v7.5.py --check-update
+python3 ASABCore_Universal_Outreach_Engine_v7.5.py --update
+```
+
+### 3. AI Agent & Local Model Configuration (Optional)
+```bash
+# Profile host hardware and get recommended local model
+python3 ASABCore_Universal_Outreach_Engine_v7.5.py --hw-profile
+
+# Run with Local Ollama (auto-pull model with explicit user consent)
+python3 ASABCore_Universal_Outreach_Engine_v7.5.py --ai-provider ollama --ai-model llama3.2:3b --auto-pull-model
+
+# Run with Cloud Anthropic Claude 3.5 Haiku (Token-Optimized)
+export ANTHROPIC_API_KEY="sk-ant-..."
+python3 ASABCore_Universal_Outreach_Engine_v7.5.py --ai-provider anthropic --ai-model claude-3-5-haiku-latest
+
+# Run with Stdio CLI Agent (Claude Code or local terminal binary)
+python3 ASABCore_Universal_Outreach_Engine_v7.5.py --ai-provider stdio --ai-stdio "claude"
 ```
 
 ---
