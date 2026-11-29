@@ -7,7 +7,7 @@
   <a href="https://www.gnu.org/licenses/gpl-3.0"><img src="https://img.shields.io/badge/License-GPLv3-blue.svg" alt="License: GPL-3.0" /></a>
   <img src="https://img.shields.io/badge/Engine-Universal_SMTP%2FIMAP-cyan.svg" alt="Engine" />
   <a href="https://github.com/abhilashkundu/ASABCore-Autonomous-Outreach-Engine/discussions"><img src="https://img.shields.io/badge/Discussions-Active-purple.svg" alt="Discussions" /></a>
-  <a href="https://github.com/abhilashkundu/ASABCore-Autonomous-Outreach-Engine/releases/tag/v5.2.0"><img src="https://img.shields.io/badge/Release-v5.2.0-brightgreen.svg" alt="Release v5.1.0" /></a>
+  <a href="https://github.com/abhilashkundu/ASABCore-Autonomous-Outreach-Engine/releases/tag/v5.2.1"><img src="https://img.shields.io/badge/Release-v5.2.1-brightgreen.svg" alt="Release v5.1.0" /></a>
   <img src="https://img.shields.io/badge/Deliverability-Grade_A+-emerald.svg" alt="Health" />
 </p>
 
@@ -17,16 +17,17 @@
 
 ---
 
-## 🌟 Key Highlights in v5.2 (Latest Release)
+## 🌟 Key Highlights in v5.2.1 (Latest Release)
 
 1. **Smart Lead Column Isolation & Dynamic Metadata Preservation (NEW in v5.2)**
    - **Strict RFC Header Isolation**: Automatically isolates `to`/`email`, `subject`, and `body` for clean MIME email dispatch with zero header corruption or SMTP rejection.
    - **Dynamic Metadata Capture**: Any extraneous columns or attributes (e.g. `name`, `company`, `role`, `linkedin`, `notes`, `tier`, `fund_size`) are automatically isolated and preserved.
    - **Full Lifecycle Retention**: Lead metadata is permanently recorded in high-speed JSONL execution journals (`journal.jsonl`), lifetime sent registries (`sent_recipients.json`), and bounce failure records (`unsuccessful.csv`).
    - **Safe Template Replacement**: Placeholders like `{name}`, `{company}`, `{role}` inside your subject or body are safely resolved per lead without corrupting underlying data.
-2. **MacBook Lid-Closed & Clamshell Background Execution (NEW in v5.2)**
-   - Enhanced `MacSleepSentinel` leverages native macOS `caffeinate -dimsu` power assertions.
-   - Connect your MacBook to power (charger plugged in), launch the engine, close your lid, and the dispatch pipeline continues running uninterrupted without sleeping.
+2. **MacBook Closed-Lid & Disconnected-Cable Persistence (NEW in v5.2.1)**
+   - **Dual-Layer macOS Sleep Sentinel**: Combines native `caffeinate -dimsu` power assertions with automated `pmset -a disablesleep 1` zero-sleep locking.
+   - **Cable-Unplug Persistence**: Start the engine plugged in, shut your laptop lid, and even if the power cable is disconnected or switched off, your MacBook will persist running inside the closed lid without sleeping!
+   - **Failsafe Auto-Restoration**: On outreach completion, terminal exit, or `Ctrl+C`, the engine automatically executes `pmset -a disablesleep 0` to restore standard macOS power saving and battery management.
 3. **Official GitHub Community Hub & Discussions (NEW in v5.2)**
    - [GitHub Discussions](https://github.com/abhilashkundu/ASABCore-Autonomous-Outreach-Engine/discussions) are live for Q&A, setup troubleshooting, and feature ideation.
    - Standardized bug report and feature request issue templates plus security disclosure guidelines.
