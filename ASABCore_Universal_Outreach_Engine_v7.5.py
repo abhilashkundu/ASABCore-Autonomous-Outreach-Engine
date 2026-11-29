@@ -106,6 +106,9 @@ EXECUTION_LOG_FILE = "execution.log"
 CONFIG_FILE_RECORD = "config.json"
 UNSUCCESSFUL_CSV_NAME = "unsuccessful.csv"
 
+DEFAULT_LEADS_DIR = "leads_list"
+EXECUTED_LEADS_DIR = "leads_executed"
+
 FAST_SOCKET_TIMEOUT = 10  # Seconds
 
 # Universal Mail Providers and Reseller Presets
@@ -4920,12 +4923,22 @@ def run_autonomous_outreach(
             sentinel.release()
             return
     else:
-        for ext in ["*.csv", "*.json", "*.txt"]:
-            for f in glob.glob(ext):
-                base = os.path.basename(f).lower()
-                if "unsuccessful" in base or "bounce" in base or "suppression" in base or base in ["sent_history.json", "leads_sample.csv"]:
-                    continue
-                candidates.append(f)
+        # Priority 1: Check default leads folder (leads_list/)
+        if os.path.exists(DEFAULT_LEADS_DIR):
+            for ext in ["*.csv", "*.json", "*.txt"]:
+                for f in glob.glob(os.path.join(DEFAULT_LEADS_DIR, ext)):
+                    base = os.path.basename(f).lower()
+                    if "unsuccessful" in base or "bounce" in base or "suppression" in base or base in ["sent_history.json", "leads_sample.csv"]:
+                        continue
+                    candidates.append(f)
+        # Priority 2: Fallback to root directory if leads_list is empty
+        if not candidates:
+            for ext in ["*.csv", "*.json", "*.txt"]:
+                for f in glob.glob(ext):
+                    base = os.path.basename(f).lower()
+                    if "unsuccessful" in base or "bounce" in base or "suppression" in base or base in ["sent_history.json", "leads_sample.csv"]:
+                        continue
+                    candidates.append(f)
 
     # Saved sender email helper
     last_sender_file = os.path.join(state.state_dir, "last_sender.txt")
@@ -5374,12 +5387,22 @@ if __name__ == "__main__":
     # Discover candidate files
     temp_state = HiddenStateManager()
     discovered_files = []
-    for ext in ["*.csv", "*.json", "*.txt"]:
-        for f in glob.glob(ext):
-            b = os.path.basename(f).lower()
-            if "unsuccessful" in b or "bounce" in b or "suppression" in b or b in ["sent_history.json", "leads_sample.csv"]:
-                continue
-            discovered_files.append(f)
+    # Priority 1: Check default leads folder (leads_list/)
+    if os.path.exists(DEFAULT_LEADS_DIR):
+        for ext in ["*.csv", "*.json", "*.txt"]:
+            for f in glob.glob(os.path.join(DEFAULT_LEADS_DIR, ext)):
+                b = os.path.basename(f).lower()
+                if "unsuccessful" in b or "bounce" in b or "suppression" in b or b in ["sent_history.json", "leads_sample.csv"]:
+                    continue
+                discovered_files.append(f)
+    # Priority 2: Fallback to root directory if leads_list is empty
+    if not discovered_files:
+        for ext in ["*.csv", "*.json", "*.txt"]:
+            for f in glob.glob(ext):
+                b = os.path.basename(f).lower()
+                if "unsuccessful" in b or "bounce" in b or "suppression" in b or b in ["sent_history.json", "leads_sample.csv"]:
+                    continue
+                discovered_files.append(f)
     discovered_files.sort()
 
     # Launch interactive wizard by default if in terminal and not forced non-interactive
