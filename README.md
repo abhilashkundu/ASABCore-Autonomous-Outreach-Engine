@@ -1,5 +1,5 @@
 ⚡ ASABCore Universal Outreach Engine (v5.0)
-Python 3.8+ License: MIT Engine: Universal SMTP/IMAP Deliverability: 95/100
+Python 3.8+ License: GPL-3.0 license Engine: Universal SMTP/IMAP Deliverability: 95/100
 Autonomous, anti-bot email outreach engine with interactive terminal UI, universal provider support (Titan, Microsoft 365, Google Workspace, Yahoo, Zoho, cPanel, Custom), real-time DNS & domain reputation auditor (Score / 100), automated best-setting recommendations, instant revert-and-fix controls, batched IMAP bounce harvesting, and sub-millisecond in-memory state management.
 
 🌟 Key Highlights in v5.0
