@@ -706,6 +706,87 @@ class SpamScoreAuditor:
             "flags": flags
         }
 
+
+class ReplyIntentClassifier:
+    """Intelligent semantic categorization of prospect replies and autoresponses.
+
+    Categorizes incoming messages into:
+    - HOT_INTERESTED: Explicit interest in calls, demos, decks, or meetings -> hot_leads.csv
+    - OBJECTION_TIMING: Timing/stage objections for future nurture -> objection_leads.csv
+    - NOT_INTERESTED: Opt-outs and explicit passes -> not_interested.csv + auto-suppression
+    - OUT_OF_OFFICE: Vacation autoreplies -> out_of_office.csv without deliverability penalty
+    """
+
+    HOT_KEYWORDS = [
+        "interested", "let's talk", "lets talk", "let's chat", "lets chat", "call",
+        "schedule", "calendar", "demo", "deck", "pitch", "zoom", "meet", "send more info",
+        "forwarded to our", "sounds interesting", "set up some time", "available next"
+    ]
+    OBJECTION_KEYWORDS = [
+        "not right now", "next quarter", "circle back", "too early", "check back",
+        "keep in touch", "already funded", "revisit in", "follow up in"
+    ]
+    OPT_OUT_KEYWORDS = [
+        "unsubscribe", "remove me", "not interested", "pass", "no thanks", "not a fit",
+        "stop emailing", "please remove", "take me off", "do not contact"
+    ]
+    OOO_KEYWORDS = [
+        "out of office", "on leave", "vacation", "autoreply", "automatic reply",
+        "away from my email", "annual leave", "maternity leave", "paternity leave"
+    ]
+
+    @classmethod
+    def classify(cls, subject, body_snippet):
+        text = f"{subject or ''} {body_snippet or ''}".lower()
+
+        # 1. Out of Office
+        if any(k in text for k in cls.OOO_KEYWORDS):
+            return "OUT_OF_OFFICE"
+
+        # 2. Opt-Out / Not Interested
+        if any(k in text for k in cls.OPT_OUT_KEYWORDS):
+            return "NOT_INTERESTED"
+
+        # 3. Hot / Interested
+        if any(k in text for k in cls.HOT_KEYWORDS):
+            return "HOT_INTERESTED"
+
+        # 4. Objection / Timing
+        if any(k in text for k in cls.OBJECTION_KEYWORDS):
+            return "OBJECTION_TIMING"
+
+        return "NEUTRAL_REPLY"
+
+    @classmethod
+    def record_categorized_reply(cls, intent, sender, subject, snippet, base_dir="."):
+        """Appends classified reply to corresponding dedicated CSV file."""
+        file_map = {
+            "HOT_INTERESTED": "hot_leads.csv",
+            "OBJECTION_TIMING": "objection_leads.csv",
+            "NOT_INTERESTED": "not_interested.csv",
+            "OUT_OF_OFFICE": "out_of_office.csv"
+        }
+        filename = file_map.get(intent)
+        if not filename:
+            return
+
+        out_path = os.path.join(base_dir, filename)
+        is_new = not os.path.exists(out_path)
+        try:
+            with open(out_path, "a", encoding="utf-8", newline="") as f:
+                writer = csv.writer(f)
+                if is_new:
+                    writer.writerow(["Timestamp_UTC", "Sender", "Intent", "Subject", "Snippet"])
+                writer.writerow([
+                    datetime.now(timezone.utc).isoformat(),
+                    sender,
+                    intent,
+                    subject[:120],
+                    snippet[:240].replace("\n", " ")
+                ])
+        except Exception:
+            pass
+
     def send_batch_summary(self, total_dispatched, success_count, bounce_count, replies_count, webhook_url=None):
         target_url = webhook_url or self.webhook_url
         if not target_url:
