@@ -817,6 +817,80 @@ class AIPersonalizer:
         if self.provider == "none":
             return default_hook
 
+
+class ABTestingEngine:
+    """A/B variant split-testing engine with balanced allocation and reply rate tracking.
+
+    Supports split-testing multiple subjects and email bodies across a lead batch.
+    Uses deterministic recipient hashing for balanced 50/50 variant allocation.
+    Maintains conversion metrics (sent count, reply count, reply rate %) per variant.
+    """
+
+    def __init__(self, state_dir=None):
+        self.state_dir = state_dir or STATE_DIR_NAME
+        self.stats_file = os.path.join(self.state_dir, "ab_test_stats.json")
+        self.stats = self._load_stats()
+
+    def _load_stats(self):
+        if os.path.exists(self.stats_file):
+            try:
+                with open(self.stats_file, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception:
+                pass
+        return {"variants": {}}
+
+    def _save_stats(self):
+        try:
+            os.makedirs(self.state_dir, exist_ok=True)
+            with open(self.stats_file, "w", encoding="utf-8") as f:
+                json.dump(self.stats, f, indent=2)
+        except Exception:
+            pass
+
+    def select_variant(self, recipient_email, subject_variants=None, body_variants=None):
+        """Deterministically selects variant A/B based on recipient email hash."""
+        s_variants = subject_variants or []
+        b_variants = body_variants or []
+        max_variants = max(len(s_variants), len(b_variants), 1)
+
+        # Hash-based allocation ensures identical assignment on retry
+        h = int(hashlib.md5(recipient_email.lower().strip().encode("utf-8")).hexdigest(), 16)
+        variant_idx = h % max_variants
+        variant_id = chr(ord("A") + variant_idx)
+
+        selected_subject = s_variants[variant_idx] if variant_idx < len(s_variants) else None
+        selected_body = b_variants[variant_idx] if variant_idx < len(b_variants) else None
+
+        return {
+            "variant_id": variant_id,
+            "subject": selected_subject,
+            "body": selected_body
+        }
+
+    def record_send(self, variant_id):
+        v = self.stats["variants"].setdefault(variant_id, {"sent": 0, "replies": 0})
+        v["sent"] += 1
+        self._save_stats()
+
+    def record_reply(self, variant_id):
+        v = self.stats["variants"].setdefault(variant_id, {"sent": 0, "replies": 0})
+        v["replies"] += 1
+        self._save_stats()
+
+    def get_summary(self):
+        summary = {}
+        for vid, data in self.stats.get("variants", {}).items():
+            sent = data.get("sent", 0)
+            replies = data.get("replies", 0)
+            rate = (replies / sent * 100) if sent > 0 else 0.0
+            summary[vid] = {
+                "sent": sent,
+                "replies": replies,
+                "reply_rate_pct": round(rate, 2)
+            }
+        return summary
+
         prompt = (
             f"Write exactly ONE concise, natural sentence (max 20 words) for a cold email opening. "
             f"Recipient: {name}, Role: {role}, Company: {company}, Context: {notes}. "
