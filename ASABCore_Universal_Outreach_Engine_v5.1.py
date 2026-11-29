@@ -786,6 +786,120 @@ class HiddenStateManager:
         return sum(1 for rec in self.sent_recipients.values() if rec.get("timestamp", "").startswith(today_str))
 
 
+class SpintaxEngine:
+    """
+    High-performance recursive spintax parser and dynamic personalization tag engine.
+    Supports nested spintax {opt1|opt2|{sub1|sub2}}, variable interpolation with
+    fallback syntax {first_name|there}, and casing filters {company:upper|your firm}.
+    """
+
+    @classmethod
+    def validate(cls, text: str):
+        """Validate bracket balancing for spintax structures."""
+        if not text:
+            return True, ""
+        stack = []
+        for idx, char in enumerate(text):
+            if char == "{":
+                stack.append(idx)
+            elif char == "}":
+                if not stack:
+                    return False, f"Unmatched closing brace '}}' at character {idx}"
+                stack.pop()
+        if stack:
+            return False, f"Unclosed opening brace '{{' at character {stack[-1]}"
+        return True, ""
+
+    @classmethod
+    def parse_spintax(cls, text: str, rng=None):
+        """Recursively resolves innermost {opt1|opt2|...} spintax blocks."""
+        if not text or "{" not in text:
+            return text
+        r = rng or random
+
+        # Regex matches innermost braces with no nested braces inside
+        pattern = re.compile(r"\{([^{}]+)\}")
+        while True:
+            match = pattern.search(text)
+            if not match:
+                break
+            inner = match.group(1)
+            # Check if this is a spintax choice (| separated)
+            if "|" in inner:
+                choices = inner.split("|")
+                chosen = r.choice(choices)
+                text = text[:match.start()] + chosen + text[match.end():]
+            else:
+                # Not a spintax choice (e.g. single placeholder token)
+                # Temporarily protect it to prevent infinite loop
+                text = text[:match.start()] + f"__TOKEN_{match.start()}__" + inner + f"__ENDTOKEN_{match.start()}__" + text[match.end():]
+
+        # Restore protected non-spintax single-brace tokens
+        text = re.sub(r"__TOKEN_\d+__", "{", text)
+        text = re.sub(r"__ENDTOKEN_\d+__", "}", text)
+        return text
+
+    @classmethod
+    def interpolate(cls, template: str, metadata: dict = None, rng=None):
+        """
+        Replaces {field|fallback} and {field:filter|fallback} with lead metadata.
+        Filters supported: :title, :upper, :lower, :cap.
+        """
+        if not template:
+            return ""
+        meta = metadata or {}
+        # Normalize meta keys to lowercase for forgiving lookup
+        meta_lookup = {str(k).lower().strip(): str(v).strip() for k, v in meta.items() if v is not None}
+
+        def _replace_tag(match):
+            token = match.group(1)
+            parts = token.split("|")
+            tag_spec = parts[0].strip()
+            fallback = parts[1].strip() if len(parts) > 1 else ""
+
+            # Check for filter modifier (e.g. first_name:title)
+            filter_cmd = None
+            if ":" in tag_spec:
+                tag_name, filter_cmd = tag_spec.split(":", 1)
+                tag_name = tag_name.strip().lower()
+                filter_cmd = filter_cmd.strip().lower()
+            else:
+                tag_name = tag_spec.lower()
+
+            value = meta_lookup.get(tag_name)
+            if not value and fallback:
+                value = fallback
+
+            if value:
+                if filter_cmd in ["upper", "uppercase"]:
+                    value = value.upper()
+                elif filter_cmd in ["lower", "lowercase"]:
+                    value = value.lower()
+                elif filter_cmd in ["title", "cap", "capitalize"]:
+                    value = value.title()
+                return value
+            return ""
+
+        # Pattern matches {field|fallback} where field starts with alphanumeric
+        tag_pattern = re.compile(r"\{([a-zA-Z0-9_]+(?::[a-zA-Z0-9_]+)?(?:\|[^{}]*)?)\}")
+        interpolated = tag_pattern.sub(_replace_tag, template)
+
+        # Finally resolve any outer spintax
+        return cls.parse_spintax(interpolated, rng=rng)
+
+    @classmethod
+    def render(cls, subject: str, body: str, metadata: dict = None, recipient: str = None):
+        """Renders subject and body with deterministic or random variation."""
+        # Use recipient hash as seed for consistent rendering if recipient provided
+        rng = None
+        if recipient:
+            seed_val = int(hashlib.md5(recipient.lower().encode("utf-8")).hexdigest()[:8], 16)
+            rng = random.Random(seed_val)
+        rendered_subject = cls.interpolate(subject, metadata, rng=rng)
+        rendered_body = cls.interpolate(body, metadata, rng=rng)
+        return rendered_subject, rendered_body
+
+
 class SeedDataLoader:
     """High-speed parser for CSV, JSON, or TXT lead files into normalized message payloads.
 
