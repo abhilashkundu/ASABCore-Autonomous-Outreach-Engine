@@ -1590,6 +1590,109 @@ class SenderRotationPool:
                 pass
 
 
+class FollowUpSequencer:
+    """
+    Intelligent threaded follow-up engine.
+    Maintains RFC 5322 In-Reply-To and References header chains across multi-touch campaigns,
+    ensuring follow-up messages stay properly grouped in the recipient's email client thread.
+    Enforces strict safety barriers: automatically aborts follow-ups if a bounce, opt-out,
+    or human reply has been registered.
+    """
+
+    def __init__(self, state_manager, store_path=None):
+        self.state = state_manager
+        self.store_path = store_path or os.path.join(self.state.state_dir, "follow_up_sequences.json")
+        self.sequences = self._load()
+
+    def _load(self):
+        if os.path.exists(self.store_path):
+            try:
+                with open(self.store_path, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception:
+                return {}
+        return {}
+
+    def _save(self):
+        try:
+            temp_path = f"{self.store_path}.tmp"
+            with open(temp_path, "w", encoding="utf-8") as f:
+                json.dump(self.sequences, f, indent=2)
+            os.replace(temp_path, self.store_path)
+        except Exception as e:
+            self.state.log(f"ERROR: Could not save follow_up_sequences: {e}")
+
+    def record_touchpoint(self, recipient: str, message_id: str, subject: str, step: int = 1):
+        clean_email = recipient.strip().lower()
+        now_ts = time.time()
+        if clean_email not in self.sequences:
+            self.sequences[clean_email] = {
+                "initial_message_id": message_id,
+                "latest_message_id": message_id,
+                "original_subject": subject,
+                "history": []
+            }
+        self.sequences[clean_email]["latest_message_id"] = message_id
+        self.sequences[clean_email]["history"].append({
+            "step": step,
+            "message_id": message_id,
+            "timestamp": now_ts,
+            "iso_date": datetime.now(timezone.utc).isoformat()
+        })
+        self._save()
+
+    def can_follow_up(self, recipient: str, min_delay_days: float = 3.0, max_steps: int = 3):
+        clean_email = recipient.strip().lower()
+
+        # Strict Safety Guard 1: Hard bounced or suppressed
+        if self.state.is_recipient_suppressed(clean_email):
+            return False, "Recipient is on permanent suppression list"
+
+        # Strict Safety Guard 2: Already replied
+        if self.state.is_recipient_replied(clean_email):
+            return False, "Recipient already sent a human reply"
+
+        seq = self.sequences.get(clean_email)
+        if not seq:
+            return False, "No prior touchpoint recorded for recipient"
+
+        history = seq.get("history", [])
+        if len(history) >= max_steps:
+            return False, f"Maximum follow-up sequence depth reached ({len(history)}/{max_steps})"
+
+        last_touch = history[-1]
+        elapsed_days = (time.time() - last_touch["timestamp"]) / 86400.0
+        if elapsed_days < min_delay_days:
+            remaining_days = min_delay_days - elapsed_days
+            return False, f"Cooling off period: {remaining_days:.1f} days remaining"
+
+        return True, "Ready for next follow-up touchpoint"
+
+    def prepare_follow_up_headers(self, recipient: str, current_subject: str = None):
+        clean_email = recipient.strip().lower()
+        seq = self.sequences.get(clean_email)
+        if not seq:
+            return {}
+
+        original_id = seq.get("initial_message_id")
+        latest_id = seq.get("latest_message_id")
+        orig_sub = seq.get("original_subject", "")
+
+        # Format Subject with clean Re: prefix
+        clean_sub = current_subject or orig_sub
+        if not clean_sub.lower().startswith("re:"):
+            threaded_subject = f"Re: {clean_sub}"
+        else:
+            threaded_subject = clean_sub
+
+        headers = {
+            "In-Reply-To": latest_id or original_id,
+            "References": f"{original_id} {latest_id}".strip() if original_id != latest_id else original_id,
+            "Subject": threaded_subject
+        }
+        return headers
+
+
 class UniversalOutreachDispatcher:
     """Universal multi-provider SMTP transport with connection reuse, NOOP keep-alive, and auto-fallback."""
 
