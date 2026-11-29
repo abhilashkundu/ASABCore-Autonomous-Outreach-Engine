@@ -1,6 +1,6 @@
 # ASABCore Universal Outreach Engine — Permissions & Security Architecture
 
-This document details all system, network, and operational permissions requested by the **ASABCore Universal Outreach Engine (v7.5.0)** across macOS, Windows, and Linux.
+This document details all system, network, and operational permissions requested by the **ASABCore Universal Outreach Engine (v7.5.1 • asabcore.com)** across macOS, Windows, and Linux.
 
 ---
 
@@ -17,6 +17,7 @@ This document details all system, network, and operational permissions requested
 | **Windows** | `%APPDATA%\...\Startup` | Standard User | `--install-daemon`: Creates startup `.bat` runner for background monitoring. | Manual user invocation only. |
 | **Linux** | `systemd --user` | Standard User | `--install-daemon`: Creates systemd user service unit for headless server environments. | Manual execution or custom crontab. |
 | **Linux** | `notify-send` | Standard User | Sends desktop notification via libnotify daemon. | Falls back to terminal output. |
+| **All Platforms** | `leads_list/` & `leads_executed/` | Standard User (Read/Write) | Automated leads intake discovery and post-completion campaign archival. | Falls back to root folder execution. |
 | **Linux** | `/sys/class/power_supply/` | Standard User (Read) | Reads battery percentage and AC status to trigger automatic battery cutoff below 15%. | Cutoff defaults to safe pass-through if battery files are absent. |
 
 ---

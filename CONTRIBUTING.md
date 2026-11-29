@@ -20,7 +20,7 @@ Thank you for your interest in contributing to ASABCore! We welcome community co
 - **Zero External Heavy Dependencies:** Keep the core engine lightweight and standard-library focused where possible.
 - **Python Compatibility:** Support Python 3.8 through 3.13+.
 - **Brand Integrity & Security:** Ensure all code adheres to the GPL-3.0 license and genuine ASABCore brand anchors (`BrandIntegrityGuard`).
-- **Syntax Check:** Always verify with `python3 -m py_compile ASABCore_Universal_Outreach_Engine_v5.1.py`.
+- **Syntax Check:** Always verify with `python3 -m py_compile ASABCore_Universal_Outreach_Engine_v7.5.1.py`.
 - **Dry-Run Testing:** Verify syntax and parsing using `--dry-run` before submitting pull requests.
 
 ## Community & Discussions
