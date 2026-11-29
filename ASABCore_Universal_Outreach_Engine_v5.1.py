@@ -80,6 +80,8 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.utils import formatdate, make_msgid
 from datetime import datetime, timezone
+import mimetypes
+from email.mime.application import MIMEApplication
 
 # --- VERSION & BRAND ANCHORS ---
 CURRENT_VERSION = "5.2.1"
@@ -613,6 +615,34 @@ class HiddenStateManager:
 
     def is_file_completed(self, file_hash):
         return file_hash in self.processed_files and self.processed_files[file_hash].get("status") == "completed"
+
+    def stage_pending_send(self, email_addr, subject):
+        clean_email = email_addr.strip().lower()
+        pending_path = os.path.join(self.state_dir, "pending_sends.json")
+        try:
+            pending = self._load_json(pending_path)
+            pending[clean_email] = {
+                "subject": subject,
+                "staged_at": time.time(),
+                "iso_date": datetime.now(timezone.utc).isoformat()
+            }
+            self._atomic_save_json(pending_path, pending)
+        except Exception:
+            pass
+
+    def commit_send_success(self, email_addr):
+        clean_email = email_addr.strip().lower()
+        pending_path = os.path.join(self.state_dir, "pending_sends.json")
+        try:
+            pending = self._load_json(pending_path)
+            if clean_email in pending:
+                del pending[clean_email]
+                self._atomic_save_json(pending_path, pending)
+        except Exception:
+            pass
+
+    def rollback_pending_send(self, email_addr):
+        self.commit_send_success(email_addr)
 
     def is_historical_sweep_needed(self):
         return not self.checkpoints.get("historical_sweep_completed", False)
@@ -1892,22 +1922,63 @@ class UniversalOutreachDispatcher:
                 pass
             self.connection = None
 
-    def dispatch_email(self, recipient, subject, body):
+    @staticmethod
+    def attach_file(msg, attachment_path):
+        """Safely attaches a document or deck with strict 10MB size guard."""
+        if not attachment_path or not os.path.exists(attachment_path):
+            return False, f"Attachment file '{attachment_path}' not found."
+        try:
+            file_size_mb = os.path.getsize(attachment_path) / (1024 * 1024)
+            if file_size_mb > 10.0:
+                return False, f"Attachment exceeds safe limit (10MB): {file_size_mb:.2f}MB."
+            content_type, encoding = mimetypes.guess_type(attachment_path)
+            subtype = (content_type or "application/octet-stream").split("/", 1)[-1]
+            with open(attachment_path, "rb") as f:
+                part = MIMEApplication(f.read(), _subtype=subtype)
+            filename = os.path.basename(attachment_path)
+            part.add_header("Content-Disposition", "attachment", filename=filename)
+            msg.attach(part)
+            return True, None
+        except Exception as e:
+            return False, f"Attachment error: {e}"
+
+    def dispatch_email(self, recipient, subject, body, in_reply_to=None, references=None, attachment_path=None, enable_opt_out_headers=True):
         if not self.is_alive():
             self.close()
             if not self.connect():
                 raise ConnectionError("SMTP reconnection failed. Network error or session expired.")
 
-        msg = MIMEMultipart("alternative")
+        # Render Spintax variations on subject and body
+        rendered_subject, rendered_body = SpintaxEngine.render(subject, body, recipient=recipient)
+
+        msg = MIMEMultipart("mixed")
         msg["From"] = f"{self.sender_name} <{self.username}>"
         msg["To"] = recipient
-        msg["Subject"] = subject
+        msg["Subject"] = rendered_subject
         msg["Date"] = formatdate(localtime=True)
         msg["Message-ID"] = make_msgid(domain=self.domain)
 
-        full_body = body.rstrip() + self.footer
+        # Threaded follow-up header chains
+        if in_reply_to:
+            msg["In-Reply-To"] = in_reply_to
+        if references:
+            msg["References"] = references
+
+        # RFC 8058 One-Click List-Unsubscribe compliance headers
+        if enable_opt_out_headers:
+            unsub_addr = f"unsubscribe@{self.domain}"
+            msg["List-Unsubscribe"] = f"<mailto:{unsub_addr}?subject=unsubscribe>"
+            msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
+
+        full_body = rendered_body.rstrip() + self.footer
         part = MIMEText(full_body, "plain", "utf-8")
         msg.attach(part)
+
+        # Safe attachment processing
+        if attachment_path:
+            att_ok, att_err = self.attach_file(msg, attachment_path)
+            if not att_ok:
+                return False, f"Attachment rejected: {att_err}"
 
         try:
             self.connection.sendmail(self.username, [recipient], msg.as_string())
