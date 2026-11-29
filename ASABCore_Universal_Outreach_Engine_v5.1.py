@@ -614,6 +614,16 @@ class HiddenStateManager:
     def is_file_completed(self, file_hash):
         return file_hash in self.processed_files and self.processed_files[file_hash].get("status") == "completed"
 
+    def is_historical_sweep_needed(self):
+        return not self.checkpoints.get("historical_sweep_completed", False)
+
+    def mark_historical_sweep_completed(self, found_count=0):
+        self.checkpoints["historical_sweep_completed"] = True
+        self.checkpoints["historical_sweep_date"] = datetime.now(timezone.utc).isoformat()
+        self.checkpoints["historical_bounces_purged"] = found_count
+        self._atomic_save_json(self.checkpoints_path, self.checkpoints)
+        self.log(f"HISTORICAL_INBOX_SWEEP_COMPLETED: {found_count} historical delivery failures suppressed and purged.")
+
     def mark_file_status(self, file_hash, filename, total_records, status="completed"):
         self.processed_files[file_hash] = {
             "original_name": os.path.basename(filename),
@@ -1239,6 +1249,95 @@ class UniversalInboxAuditor:
             except Exception:
                 pass
             self.imap_conn = None
+
+    def sweep_historical_delivery_failures(self, state_manager):
+        """
+        First-Run Deep Inbox Sweep:
+        Scans mailbox for pre-existing historical delivery failures and bounces from past campaigns.
+        Extracts failed recipient addresses, commits them to suppression_list.json and unsuccessful.csv,
+        and purges the failure notifications from the mailbox.
+        """
+        if not self.client:
+            return 0, "IMAP client not connected"
+
+        print("\n" + "=" * 75)
+        print("🔍 INITIAL RUN DETECTED: Scanning mailbox for historical delivery failures...")
+        print("=" * 75)
+
+        discovered_bounces = []
+        purge_ids = []
+
+        try:
+            self.client.select("INBOX")
+            # Search across all delivery failure indicators
+            search_queries = [
+                '(FROM "mailer-daemon")',
+                '(FROM "postmaster")',
+                '(SUBJECT "delivery status")',
+                '(SUBJECT "failure notice")',
+                '(SUBJECT "undelivered")',
+                '(SUBJECT "mail delivery failed")'
+            ]
+            all_mids = set()
+            for q in search_queries:
+                try:
+                    status, data = self.client.search(None, q)
+                    if status == "OK" and data and data[0]:
+                        all_mids.update(data[0].split())
+                except Exception:
+                    pass
+
+            if not all_mids:
+                print("[✓] First-run inbox scan complete: No historical delivery failure emails found.")
+                state_manager.mark_historical_sweep_completed(0)
+                return 0, None
+
+            print(f"[*] Found {len(all_mids)} potential historical failure notification(s). Parsing recipients...")
+
+            for mid in all_mids:
+                try:
+                    res, data = self.client.fetch(mid, '(RFC822)')
+                    if res != "OK" or not data:
+                        continue
+                    raw_msg = data[0][1] if isinstance(data[0], tuple) else b""
+                    msg_obj = email.message_from_bytes(raw_msg)
+                    parsed_b = self._parse_bounce_message(msg_obj)
+                    if parsed_b and parsed_b.get("recipient"):
+                        discovered_bounces.append(parsed_b)
+                        purge_ids.append(mid)
+                except Exception:
+                    continue
+
+            # Record and permanently suppress discovered historical bounces
+            new_suppressed = 0
+            if discovered_bounces:
+                new_suppressed = state_manager.record_bounces_to_unsuccessful_csv(
+                    discovered_bounces,
+                    source_batch="historical_first_run_sweep"
+                )
+
+            # Purge the failure notification emails from the user's mailbox
+            for mid in purge_ids:
+                try:
+                    self.client.store(mid, '+FLAGS', '(\\Deleted)')
+                except Exception:
+                    pass
+            if purge_ids:
+                try:
+                    self.client.expunge()
+                except Exception:
+                    pass
+
+            print(f"[✓] First-Run Sweep Complete: {len(discovered_bounces)} historical failure(s) identified.")
+            print(f"    -> Added {new_suppressed} address(es) to permanent suppression list & '{UNSUCCESSFUL_CSV_NAME}'")
+            print(f"    -> Permanently purged {len(purge_ids)} failure notification email(s) from Inbox.")
+            print("=" * 75 + "\n")
+
+            state_manager.mark_historical_sweep_completed(len(discovered_bounces))
+            return len(discovered_bounces), None
+
+        except Exception as e:
+            return len(discovered_bounces), str(e)
 
     def audit_inbox_interactions(self, sent_recipients_set=None, source_file_name=""):
         """
