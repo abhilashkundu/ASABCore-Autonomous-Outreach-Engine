@@ -53,7 +53,7 @@ Key Innovations in v5.2:
 7. macOS Anti-Sleep Sentinel:
    - Native 'caffeinate' maintains background execution whether plugged in or on battery.
 
-Author: ASABCore Executive Team (COO Edition v7.0.0 - Autonomous Intelligence Suite)
+Author: ASABCore Executive Team (COO Edition v7.5.0 - Autonomous AI Agent & Outreach Engine)
 """
 
 import os
@@ -88,7 +88,7 @@ import mimetypes
 from email.mime.application import MIMEApplication
 
 # --- VERSION & BRAND ANCHORS ---
-CURRENT_VERSION = "7.0.0"
+CURRENT_VERSION = "7.5.0"
 DEFAULT_GITHUB_REPO = "abhilashkundu/ASABCore-Autonomous-Outreach-Engine"
 OFFICIAL_REPO_URL = f"https://github.com/{DEFAULT_GITHUB_REPO}"
 BRAND_NAME = "ASABCore"
@@ -718,6 +718,7 @@ class ReplyIntentClassifier:
     - OBJECTION_TIMING: Timing/stage objections for future nurture -> objection_leads.csv
     - NOT_INTERESTED: Opt-outs and explicit passes -> not_interested.csv + auto-suppression
     - OUT_OF_OFFICE: Vacation autoreplies -> out_of_office.csv without deliverability penalty
+    - NEUTRAL_QUESTION: Clarifying questions -> neutral_replies.csv
     """
 
     HOT_KEYWORDS = [
@@ -761,13 +762,30 @@ class ReplyIntentClassifier:
         return "NEUTRAL_REPLY"
 
     @classmethod
+    def classify_smart(cls, subject, body_snippet, ai_personalizer=None):
+        """Dual-phase classification: fast-path keyword filter + LLM semantic intent triage."""
+        fast_result = cls.classify(subject, body_snippet)
+        if fast_result in ["OUT_OF_OFFICE", "NOT_INTERESTED", "HOT_INTERESTED"]:
+            return fast_result
+
+        # If fast-path is ambiguous or objection, verify with AI if connected
+        if ai_personalizer and ai_personalizer.is_enabled():
+            ai_tag = ai_personalizer.classify_reply_intent(subject, body_snippet)
+            if ai_tag in ["HOT_INTERESTED", "TIMING_FOLLOWUP", "OBJECTION_NOT_INTERESTED", "OUT_OF_OFFICE", "NEUTRAL_QUESTION"]:
+                return ai_tag
+
+        return fast_result
+
+    @classmethod
     def record_categorized_reply(cls, intent, sender, subject, snippet, base_dir="."):
         """Appends classified reply to corresponding dedicated CSV file."""
         file_map = {
             "HOT_INTERESTED": "hot_leads.csv",
             "OBJECTION_TIMING": "objection_leads.csv",
+            "TIMING_FOLLOWUP": "objection_leads.csv",
             "NOT_INTERESTED": "not_interested.csv",
-            "OUT_OF_OFFICE": "out_of_office.csv"
+            "OUT_OF_OFFICE": "out_of_office.csv",
+            "NEUTRAL_QUESTION": "neutral_replies.csv"
         }
         filename = file_map.get(intent)
         if not filename:
@@ -789,7 +807,6 @@ class ReplyIntentClassifier:
                 ])
         except Exception:
             pass
-
 
 class DependencyPermissionManager:
     """Explicit user permission guard for system dependencies and optional tools.
@@ -1499,15 +1516,48 @@ class StateEncryptionManager:
         return count
 
 
-class LocalWebDashboard:
-    """Zero-dependency local HTTP web dashboard for real-time campaign telemetry.
+class EngineRuntimeState:
+    """Synchronized shared state between Terminal Engine (source of truth) and Local Web GUI."""
+    status = "idle"            # idle | running | paused | completed
+    mode = "dry_run"          # dry_run | live
+    speed_mode = "balanced"   # relaxed | balanced | turbo
+    current_file = "None"
+    current_lead_idx = 0
+    total_leads = 0
+    current_recipient = "None"
+    pause_requested = False
+    active_port = 8080
+    ai_status = "Standby (Pure Template Mode)"
+    recent_logs = []
+    _lock = None
 
-    Serves an executive dark-mode dashboard on http://localhost:8080 (or custom port).
-    Visualizes total dispatches, delivery health, hot replies, and live activity streams
-    without requiring Flask, FastAPI, or any third-party dependencies.
+    @classmethod
+    def log(cls, msg):
+        import time
+        timestamp = time.strftime("%H:%M:%S")
+        entry = f"[{timestamp}] {msg}"
+        cls.recent_logs.append(entry)
+        if len(cls.recent_logs) > 60:
+            cls.recent_logs.pop(0)
+
+    @classmethod
+    def get_progress_pct(cls):
+        if cls.total_leads <= 0:
+            return 0.0
+        return round((cls.current_lead_idx / cls.total_leads) * 100, 1)
+
+
+class LocalWebDashboard:
+    """Zero-dependency local HTTP web dashboard with bidirectional terminal synchronization.
+
+    Serves an app-like dark-mode GUI on http://localhost:8080.
+    Enables users who prefer a web UI to view real-time campaign telemetry, inspect hot leads,
+    monitor live terminal logs, pause/resume dispatches, and switch pacing modes—with the terminal
+    remaining the rock-solid single source of truth.
     """
 
     def __init__(self, port=8080, base_dir="."):
+        self.preferred_port = port
         self.port = port
         self.base_dir = base_dir
         self.server = None
@@ -1544,7 +1594,7 @@ class LocalWebDashboard:
                     next(reader, None)
                     for row in reader:
                         if len(row) >= 5:
-                            hot_leads.append({"time": row[0], "sender": row[1], "subject": row[3], "snippet": row[4]})
+                            hot_leads.append({"time": row[0], "sender": row[1], "intent": row[2] if len(row) > 2 else "HOT", "subject": row[3], "snippet": row[4]})
             except Exception:
                 pass
 
@@ -1552,11 +1602,22 @@ class LocalWebDashboard:
 
         return {
             "version": CURRENT_VERSION,
+            "status": EngineRuntimeState.status,
+            "mode": EngineRuntimeState.mode,
+            "speed_mode": EngineRuntimeState.speed_mode,
+            "current_file": EngineRuntimeState.current_file,
+            "current_lead_idx": EngineRuntimeState.current_lead_idx,
+            "total_leads": EngineRuntimeState.total_leads,
+            "progress_pct": EngineRuntimeState.get_progress_pct(),
+            "current_recipient": EngineRuntimeState.current_recipient,
+            "pause_requested": EngineRuntimeState.pause_requested,
+            "ai_status": EngineRuntimeState.ai_status,
             "total_sent": total_sent,
             "total_bounces": total_bounces,
             "delivery_rate": delivery_rate,
             "hot_leads_count": len(hot_leads),
-            "recent_hot_leads": hot_leads[-5:],
+            "recent_hot_leads": hot_leads[-8:],
+            "recent_logs": EngineRuntimeState.recent_logs[-25:],
             "timestamp": datetime.now(timezone.utc).isoformat()
         }
 
@@ -1568,75 +1629,325 @@ class LocalWebDashboard:
 
         class DashboardHandler(BaseHTTPRequestHandler):
             def log_message(self, format, *args):
-                pass  # Suppress console HTTP logging
+                pass  # Suppress console HTTP noise
 
             def do_GET(self):
                 if self.path == "/api/stats":
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
+                    self.send_header("Access-Control-Allow-Origin", "*")
                     self.end_headers()
                     self.wfile.write(json.dumps(parent._gather_metrics()).encode("utf-8"))
                     return
 
                 metrics = parent._gather_metrics()
-                html = f"""<!DOCTYPE html>
-<html>
+                rows = []
+                for r in metrics.get('recent_hot_leads', []):
+                    t = r['time'][:16]
+                    s = r['sender']
+                    sub = r['subject']
+                    snip = r['snippet']
+                    rows.append(f"<tr><td>{t}</td><td><b>{s}</b></td><td>{sub}</td><td><span class='tag-hot'>HOT_LEAD</span></td><td style='color:#cbd5e1;'>{snip}</td></tr>")
+                table_html = "".join(rows) if rows else "<tr><td colspan='5' style='color:#64748b; text-align:center; padding: 24px;'>No inbound prospect replies recorded yet. Awaiting live responses.</td></tr>"
+
+                log_lines = "<br>".join(metrics.get("recent_logs", ["Engine online. Standby."]))
+
+                html = """<!DOCTYPE html>
+<html lang="en">
 <head>
-  <meta charset="utf-8"><title>ASABCore Outreach Telemetry</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ASABCore Autonomous Intelligence Hub</title>
   <style>
-    body {{ background: #0b0f19; color: #f3f4f6; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; margin: 0; padding: 24px; }}
-    .container {{ max-width: 960px; margin: 0 auto; }}
-    .header {{ display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #1f2937; padding-bottom: 16px; margin-bottom: 24px; }}
-    .logo {{ font-size: 20px; font-weight: 700; color: #38bdf8; letter-spacing: -0.5px; }}
-    .badge {{ background: #0369a1; color: #e0f2fe; padding: 4px 10px; border-radius: 9999px; font-size: 12px; font-weight: 600; }}
-    .grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 24px; }}
-    .card {{ background: #111827; border: 1px solid #1f2937; border-radius: 12px; padding: 18px; }}
-    .card h4 {{ margin: 0 0 6px 0; font-size: 13px; color: #9ca3af; text-transform: uppercase; }}
-    .card .val {{ font-size: 28px; font-weight: 700; color: #f9fafb; font-family: monospace; }}
-    .card .green {{ color: #4ade80; }} .card .blue {{ color: #38bdf8; }} .card .red {{ color: #f87171; }}
-    .panel {{ background: #111827; border: 1px solid #1f2937; border-radius: 12px; padding: 20px; margin-bottom: 20px; }}
-    .panel h3 {{ margin-top: 0; color: #f3f4f6; font-size: 16px; }}
-    table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
-    th, td {{ padding: 10px; text-align: left; border-bottom: 1px solid #1f2937; }}
-    th {{ color: #9ca3af; }}
+    :root {
+      --bg: #07090e;
+      --card-bg: rgba(18, 24, 38, 0.85);
+      --border: rgba(56, 189, 248, 0.18);
+      --border-subtle: #1e293b;
+      --accent-blue: #00f5d4;
+      --accent-purple: #818cf8;
+      --green: #10b981;
+      --red: #f43f5e;
+      --amber: #f59e0b;
+      --text: #f8fafc;
+      --text-muted: #94a3b8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      background: radial-gradient(circle at 50% 0%, #0f172a 0%, var(--bg) 75%);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      margin: 0; padding: 24px 16px;
+      min-height: 100vh;
+    }
+    .app-shell { max-width: 1100px; margin: 0 auto; }
+    .nav {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 14px 20px; background: var(--card-bg); backdrop-filter: blur(12px);
+      border: 1px solid var(--border); border-radius: 16px; margin-bottom: 20px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-icon-hidden {
+      width: 34px; height: 34px; border-radius: 10px;
+      background: linear-gradient(135deg, var(--accent-blue), var(--accent-purple));
+      display: flex; align-items: center; justify-content: center; font-weight: 900; color: #000; font-size: 18px;
+    }
+    .brand-title { font-size: 17px; font-weight: 800; letter-spacing: -0.3px; color: #fff; }
+    .status-pill {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: rgba(16, 185, 129, 0.15); color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.3); padding: 5px 14px;
+      border-radius: 9999px; font-size: 12px; font-weight: 700;
+    }
+    .pulse-dot { width: 8px; height: 8px; border-radius: 50%; background: #10b981; animation: pulse 2s infinite; }
+    @keyframes pulse { 0% { opacity: 1; transform: scale(1); } 50% { opacity: 0.3; transform: scale(1.3); } 100% { opacity: 1; transform: scale(1); } }
+    
+    .control-bar {
+      display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;
+      background: var(--card-bg); border: 1px solid var(--border-subtle);
+      border-radius: 16px; padding: 16px 20px; margin-bottom: 20px;
+    }
+    .btn {
+      padding: 8px 16px; border-radius: 10px; font-weight: 600; font-size: 13px;
+      cursor: pointer; border: 1px solid transparent; transition: all 0.2s;
+    }
+    .btn-pause { background: rgba(245, 158, 11, 0.2); color: #fbbf24; border-color: rgba(245, 158, 11, 0.4); }
+    .btn-pause:hover { background: rgba(245, 158, 11, 0.35); }
+    .btn-resume { background: rgba(16, 185, 129, 0.2); color: #34d399; border-color: rgba(16, 185, 129, 0.4); }
+    .btn-resume:hover { background: rgba(16, 185, 129, 0.35); }
+    .btn-opt { background: #1e293b; color: #cbd5e1; border-color: #334155; }
+    .btn-opt:hover { border-color: var(--accent-blue); color: #fff; }
+
+    .progress-box { margin-bottom: 20px; background: var(--card-bg); border: 1px solid var(--border-subtle); border-radius: 16px; padding: 18px 20px; }
+    .progress-header { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 8px; color: var(--text-muted); }
+    .progress-bar-bg { width: 100%; height: 10px; background: #1e293b; border-radius: 9999px; overflow: hidden; }
+    .progress-bar-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent-blue), var(--green)); transition: width 0.3s; }
+
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 20px; }
+    .metric-card {
+      background: var(--card-bg); border: 1px solid var(--border-subtle);
+      border-radius: 16px; padding: 20px; transition: transform 0.2s, border-color 0.2s;
+    }
+    .metric-card:hover { transform: translateY(-2px); border-color: var(--accent-blue); }
+    .metric-label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.8px; color: var(--text-muted); margin-bottom: 8px; }
+    .metric-val { font-size: 32px; font-weight: 800; font-family: monospace; color: #fff; }
+    .c-blue { color: var(--accent-blue); } .c-green { color: var(--green); } .c-red { color: var(--red); } .c-amber { color: var(--amber); }
+    
+    .panel {
+      background: var(--card-bg); border: 1px solid var(--border-subtle);
+      border-radius: 16px; padding: 22px; margin-bottom: 20px;
+    }
+    .panel-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+    .panel-title { font-size: 16px; font-weight: 700; margin: 0; display: flex; align-items: center; gap: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th { text-align: left; padding: 10px 12px; color: var(--text-muted); border-bottom: 1px solid var(--border-subtle); font-weight: 600; }
+    td { padding: 12px; border-bottom: 1px solid rgba(255,255,255,0.05); }
+    .tag-hot { background: rgba(244, 63, 94, 0.15); color: #fb7185; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 11px; }
+
+    .console-box {
+      background: #020617; border: 1px solid #1e293b; border-radius: 12px;
+      padding: 14px; font-family: monospace; font-size: 12px; color: #38bdf8;
+      max-height: 180px; overflow-y: auto; line-height: 1.6;
+    }
   </style>
+  <script>
+    async function sendAction(action, payload={}) {
+      try {
+        await fetch('/api/action', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({action: action, ...payload})
+        });
+        refreshTelemetry();
+      } catch (e) {
+        alert('Action error: ' + e);
+      }
+    }
+
+    async function refreshTelemetry() {
+      try {
+        const res = await fetch('/api/stats');
+        if (res.ok) {
+          const d = await res.json();
+          document.getElementById('val-sent').innerText = d.total_sent;
+          document.getElementById('val-rate').innerText = d.delivery_rate + '%';
+          document.getElementById('val-bounces').innerText = d.total_bounces;
+          document.getElementById('val-hot').innerText = d.hot_leads_count;
+          
+          document.getElementById('lead-progress-txt').innerText = d.current_lead_idx + ' / ' + d.total_leads + ' (' + d.progress_pct + '%)';
+          document.getElementById('lead-progress-bar').style.width = d.progress_pct + '%';
+          document.getElementById('current-lead-lbl').innerText = d.current_recipient !== 'None' ? d.current_recipient : 'Idle / Standby';
+          document.getElementById('active-mode-lbl').innerText = d.mode.toUpperCase() + ' (' + d.speed_mode.toUpperCase() + ')';
+          
+          const pauseBtn = document.getElementById('btn-pause-toggle');
+          if (d.pause_requested) {
+            pauseBtn.className = 'btn btn-resume';
+            pauseBtn.innerText = '▶ Resume Outreach';
+            pauseBtn.onclick = () => sendAction('resume');
+          } else {
+            pauseBtn.className = 'btn btn-pause';
+            pauseBtn.innerText = '⏸ Pause Outreach';
+            pauseBtn.onclick = () => sendAction('pause');
+          }
+
+          if (d.recent_logs && d.recent_logs.length > 0) {
+            const cBox = document.getElementById('console-stream');
+            cBox.innerHTML = d.recent_logs.join('<br>');
+            cBox.scrollTop = cBox.scrollHeight;
+          }
+        }
+      } catch (e) {}
+    }
+    setInterval(refreshTelemetry, 2000);
+  </script>
 </head>
 <body>
-  <div class="container">
-    <div class="header">
-      <div class="logo">⚡ ASABCore Universal Outreach Engine</div>
-      <div class="badge">v{metrics['version']} Active</div>
+  <div class="app-shell">
+    <div class="nav">
+      <div class="brand">
+        <div style="display: flex; align-items: baseline; gap: 2px;">
+          <span style="font-size: 26px; font-weight: 900; letter-spacing: -0.5px; color: #ffffff; font-family: -apple-system, BlinkMacSystemFont, 'Syne', sans-serif;">ASAB</span>
+          <span style="display: inline-block; width: 8px; height: 8px; background: #00f5d4; border-radius: 1px; margin-left: 2px; box-shadow: 0 0 10px #00f5d4;"></span>
+        </div>
+        <div style="border-left: 1px solid #1e293b; padding-left: 12px; margin-left: 10px;">
+          <div style="font-size: 13px; font-weight: 700; letter-spacing: 0.5px; color: #f8fafc;">UNIVERSAL OUTREACH ENGINE</div>
+          <div style="font-size: 11px; color: #00f5d4; font-family: monospace;">asabcore.com • v__VERSION__ Live Telemetry</div>
+        </div>
+      </div>
+      <div class="status-pill"><div class="pulse-dot"></div> <span id="active-mode-lbl">TERMINAL SYNCED</span></div>
     </div>
+
+    <div class="control-bar">
+      <div>
+        <span style="font-size: 13px; color: var(--text-muted); margin-right: 8px;">Active Lead:</span>
+        <b id="current-lead-lbl" style="font-family: monospace; color: var(--accent-blue);">__CURRENT_LEAD__</b>
+      </div>
+      <div style="display: flex; gap: 8px;">
+        <button id="btn-pause-toggle" class="btn btn-pause" onclick="sendAction('pause')">⏸ Pause Outreach</button>
+        <button class="btn btn-opt" onclick="sendAction('set_speed', {speed: 'relaxed'})">Relaxed</button>
+        <button class="btn btn-opt" onclick="sendAction('set_speed', {speed: 'balanced'})">Balanced</button>
+        <button class="btn btn-opt" onclick="sendAction('set_speed', {speed: 'turbo'})">Turbo</button>
+      </div>
+    </div>
+
+    <div class="progress-box">
+      <div class="progress-header">
+        <span>Campaign Progress</span>
+        <span id="lead-progress-txt">__PROGRESS_TXT__</span>
+      </div>
+      <div class="progress-bar-bg">
+        <div id="lead-progress-bar" class="progress-bar-fill" style="width: __PROGRESS_PCT__%;"></div>
+      </div>
+    </div>
+
     <div class="grid">
-      <div class="card"><h4>Total Dispatched</h4><div class="val blue">{metrics['total_sent']}</div></div>
-      <div class="card"><h4>Delivery Rate</h4><div class="val green">{metrics['delivery_rate']}%</div></div>
-      <div class="card"><h4>Bounces Filtered</h4><div class="val red">{metrics['total_bounces']}</div></div>
-      <div class="card"><h4>🔥 Hot Leads</h4><div class="val green">{metrics['hot_leads_count']}</div></div>
+      <div class="metric-card">
+        <div class="metric-label">Total Dispatched</div>
+        <div class="metric-val c-blue" id="val-sent">__SENT__</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Clean Delivery Rate</div>
+        <div class="metric-val c-green" id="val-rate">__RATE__%</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Bounces Protected</div>
+        <div class="metric-val c-red" id="val-bounces">__BOUNCES__</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">🔥 Hot Prospect Replies</div>
+        <div class="metric-val c-green" id="val-hot">__HOT__</div>
+      </div>
     </div>
+
     <div class="panel">
-      <h3>🔥 Recent Hot Prospect Replies</h3>
+      <div class="panel-header">
+        <h3 class="panel-title">🔥 Live Prospect Triage & High-Intent Leads</h3>
+        <span style="font-size: 12px; color: var(--text-muted);">Real-time semantic intent triage</span>
+      </div>
       <table>
-        <thead><tr><th>Time (UTC)</th><th>Sender</th><th>Subject</th><th>Preview</th></tr></thead>
+        <thead>
+          <tr><th>Timestamp (UTC)</th><th>Prospect</th><th>Subject</th><th>Intent</th><th>Message Preview</th></tr>
+        </thead>
         <tbody>
-          {"".join(f"<tr><td>{r['time'][:16]}</td><td><b>{r['sender']}</b></td><td>{r['subject']}</td><td>{r['snippet']}</td></tr>" for r in metrics['recent_hot_leads']) if metrics['recent_hot_leads'] else "<tr><td colspan='4' style='color:#6b7280;'>No prospect replies detected yet. Awaiting incoming leads.</td></tr>"}
+          __TABLE_ROWS__
         </tbody>
       </table>
     </div>
+
+    <div class="panel">
+      <div class="panel-header">
+        <h3 class="panel-title">📟 Live Terminal Engine Console (Synchronized Stream)</h3>
+        <span style="font-size: 12px; color: var(--text-muted);">Terminal is single source of truth</span>
+      </div>
+      <div id="console-stream" class="console-box">
+        __CONSOLE_LOGS__
+      </div>
+    </div>
   </div>
 </body>
-</html>"""
+</html>""".replace("__VERSION__", str(metrics['version'])).replace("__SENT__", str(metrics['total_sent'])).replace("__RATE__", str(metrics['delivery_rate'])).replace("__BOUNCES__", str(metrics['total_bounces'])).replace("__HOT__", str(metrics['hot_leads_count'])).replace("__TABLE_ROWS__", table_html).replace("__CONSOLE_LOGS__", log_lines).replace("__CURRENT_LEAD__", str(metrics['current_recipient'])).replace("__PROGRESS_TXT__", f"{metrics['current_lead_idx']} / {metrics['total_leads']} ({metrics['progress_pct']}%)").replace("__PROGRESS_PCT__", str(metrics['progress_pct']))
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.end_headers()
                 self.wfile.write(html.encode("utf-8"))
 
-        try:
-            self.server = HTTPServer(("127.0.0.1", self.port), DashboardHandler)
+            def do_POST(self):
+                if self.path == "/api/action":
+                    content_length = int(self.headers.get('Content-Length', 0))
+                    body = self.rfile.read(content_length).decode('utf-8')
+                    try:
+                        data = json.loads(body)
+                        action = data.get("action")
+                        if action == "pause":
+                            EngineRuntimeState.pause_requested = True
+                            EngineRuntimeState.log("[WEB_GUI] Outreach pause requested from browser.")
+                        elif action == "resume":
+                            EngineRuntimeState.pause_requested = False
+                            EngineRuntimeState.log("[WEB_GUI] Outreach resumed from browser.")
+                        elif action == "set_speed":
+                            sp = data.get("speed", "balanced")
+                            EngineRuntimeState.speed_mode = sp
+                            EngineRuntimeState.log(f"[WEB_GUI] Pacing speed switched to {sp.upper()}.")
+                        elif action == "set_mode":
+                            m = data.get("mode", "dry_run")
+                            EngineRuntimeState.mode = m
+                            EngineRuntimeState.log(f"[WEB_GUI] Mode switched to {m.upper()}.")
+
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self.end_headers()
+                        self.wfile.write(json.dumps({"status": "ok", "action": action}).encode("utf-8"))
+                        return
+                    except Exception as ex:
+                        self.send_response(400)
+                        self.end_headers()
+                        self.wfile.write(str(ex).encode("utf-8"))
+                        return
+
+                self.send_response(404)
+                self.end_headers()
+
+        # Port auto-search: try preferred port, then increment up to 8090 if busy
+        bind_port = self.preferred_port
+        server_bound = False
+        for p in range(bind_port, bind_port + 15):
+            try:
+                self.server = HTTPServer(("127.0.0.1", p), DashboardHandler)
+                self.port = p
+                EngineRuntimeState.active_port = p
+                server_bound = True
+                break
+            except OSError:
+                continue
+
+        if server_bound:
             self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
             self.thread.start()
-            print(f"[*] Local Web Telemetry Dashboard: http://localhost:{self.port}")
-        except Exception as e:
-            print(f"[!] Warning: Could not bind local dashboard on port {self.port}: {e}")
+            print(f"[*] ⚡ Localhost Web GUI active: http://localhost:{self.port} (Synchronized with terminal)")
+            EngineRuntimeState.log(f"Web GUI server bound on http://127.0.0.1:{self.port}")
+        else:
+            print(f"[!] Warning: Could not bind localhost Web GUI on ports {bind_port}-{bind_port+15}.")
 
 
 class DaemonInstaller:
@@ -3837,11 +4148,11 @@ class GitHubAutoUpdater:
                     download_url = None
                     for asset in data.get("assets", []):
                         aname = asset.get("name", "")
-                        if aname.endswith(".py") or aname in ["titan_mailer_modular.py", "ASABCore_Universal_Outreach_Engine_v5.1.py"]:
+                        if aname.endswith(".py") or aname in ["titan_mailer_modular.py", "ASABCore_Universal_Outreach_Engine_v7.5.py"]:
                             download_url = asset.get("browser_download_url")
                             break
                     if not download_url:
-                        download_url = f"https://raw.githubusercontent.com/{target_repo}/{remote_tag}/ASABCore_Universal_Outreach_Engine_v5.1.py"
+                        download_url = f"https://raw.githubusercontent.com/{target_repo}/{remote_tag}/ASABCore_Universal_Outreach_Engine_v7.5.py"
 
                     return {
                         "status": "success",
@@ -4568,6 +4879,14 @@ def run_autonomous_outreach(
 
     state = HiddenStateManager()
 
+    # Launch synchronized Localhost Web GUI in background
+    web_dashboard = LocalWebDashboard(port=8080)
+    web_dashboard.start_background()
+    EngineRuntimeState.status = "running"
+    EngineRuntimeState.mode = "dry_run" if dry_run else "live"
+    EngineRuntimeState.speed_mode = speed_mode
+    EngineRuntimeState.log(f"Outreach started. Mode: {EngineRuntimeState.mode.upper()}, Speed: {speed_mode.upper()}")
+
     if custom_delay:
         pacing = {
             "min_delay": custom_delay[0],
@@ -4843,6 +5162,27 @@ def run_autonomous_outreach(
                     print(f"[{idx}/{len(records)}] Skipping {email_addr}: Human reply already received from prospect.")
                     continue
 
+                # Sync runtime state with Web GUI
+                EngineRuntimeState.current_lead_idx = idx
+                EngineRuntimeState.total_leads = len(records)
+                EngineRuntimeState.current_recipient = email_addr
+                EngineRuntimeState.current_file = filename
+
+                # Check pause signal from Web UI or Terminal
+                if EngineRuntimeState.pause_requested:
+                    print(f"\n[⏸ PAUSED] Outreach paused from Web UI. Standing by...")
+                    EngineRuntimeState.status = "paused"
+                    while EngineRuntimeState.pause_requested:
+                        time.sleep(1)
+                    print(f"[▶ RESUMED] Outreach resumed from Web UI.")
+                    EngineRuntimeState.status = "running"
+
+                # Check dynamic speed change from Web UI
+                if EngineRuntimeState.speed_mode != speed_mode:
+                    speed_mode = EngineRuntimeState.speed_mode
+                    pacing = PACING_PROFILES.get(speed_mode, PACING_PROFILES["balanced"])
+                    print(f"[*] Pacing profile dynamically switched to: {speed_mode.upper()}")
+
                 # Prepare follow-up threading headers if applicable
                 fu_headers = sequencer.prepare_follow_up_headers(email_addr, subject)
                 in_reply_to = fu_headers.get("In-Reply-To")
@@ -4869,6 +5209,7 @@ def run_autonomous_outreach(
                     state.record_success_fast(email_addr, active_subject, file_hash, filename, original_row_idx, total_file_records, metadata=metadata)
                     sequencer.record_touchpoint(email_addr, f"<{time.time()}@{dispatcher.domain}>", active_subject)
                     sends_session += 1
+                    EngineRuntimeState.log(f"[SENT] {email_addr} - {active_subject[:30]}")
                 else:
                     state.rollback_pending_send(email_addr)
                     state.record_failure(email_addr, err, filename, metadata=metadata)
@@ -4937,6 +5278,12 @@ def run_autonomous_outreach(
 if __name__ == "__main__":
     # 0. ASABCore Brand Integrity & Anti-Tamper Verification
     BrandIntegrityGuard.verify_runtime_integrity()
+
+    # Hardware Profiler Flag
+    if "--hw-profile" in sys.argv:
+        profile = SystemHardwareProfiler.profile()
+        print(SystemHardwareProfiler.format_banner())
+        sys.exit(0)
 
     # Self-Audit Flag
     if "--audit" in sys.argv:
