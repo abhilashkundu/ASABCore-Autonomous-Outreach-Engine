@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-ASABCore Universal Outreach Engine (v5.2 - Universal All-in-One Edition)
+ASABCore Universal Outreach Engine (v5.2.1 - Universal All-in-One Edition)
 =========================================================================
 Enterprise-grade, anti-bot email automation engine with interactive setup wizard,
 universal email provider support (Titan/GoDaddy, Microsoft 365, Google Workspace,
@@ -53,7 +53,7 @@ Key Innovations in v5.2:
 7. macOS Anti-Sleep Sentinel:
    - Native 'caffeinate' maintains background execution whether plugged in or on battery.
 
-Author: ASABCore Executive Team (COO Edition v5.2 - Smart Column Isolation & Metadata Preservation)
+Author: ASABCore Executive Team (COO Edition v5.2.1 - Closed-Lid Unplugged Persistence & Clamshell Sentinel)
 """
 
 import os
@@ -81,7 +81,7 @@ from email.mime.multipart import MIMEMultipart
 from email.utils import formatdate, make_msgid
 
 # --- VERSION & BRAND ANCHORS ---
-CURRENT_VERSION = "5.2.0"
+CURRENT_VERSION = "5.2.1"
 DEFAULT_GITHUB_REPO = "abhilashkundu/ASABCore-Autonomous-Outreach-Engine"
 OFFICIAL_REPO_URL = f"https://github.com/{DEFAULT_GITHUB_REPO}"
 BRAND_NAME = "ASABCore"
@@ -289,36 +289,112 @@ RE_BOUNCE_REASON = re.compile(r'Reason:\s*(.*?)(?=\n\s*(?:Subject:|To:|Sending M
 RE_BOUNCE_DIAG = re.compile(r'Diagnostic-Code:\s*(.+)', re.IGNORECASE)
 
 class MacSleepSentinel:
-    """Keeps macOS awake indefinitely using native caffeinate power assertions (clamshell & lid-down ready)."""
+    """Advanced macOS sentinel enabling uninterrupted closed-lid execution across power & battery.
+
+    Features:
+    1. Native `caffeinate -dimsu -w <pid>` assertion keeping CPU, memory, and networking active.
+    2. Automated `pmset -a disablesleep 1` lock: Keeps your MacBook running with the lid closed
+       even if you unplug the power supply cable while the lid is shut.
+    3. Auto-Cleanup: Safely restores `pmset -a disablesleep 0` on batch completion, Ctrl+C,
+       or termination via atexit and signal handlers, protecting long-term battery life.
+    """
 
     def __init__(self):
         self.process = None
+        self.pmset_engaged = False
+        self._registered_cleanup = False
 
-    def engage(self):
-        if sys.platform == "darwin" and shutil.which("caffeinate"):
+    def _ensure_cleanup_handlers(self):
+        if not self._registered_cleanup:
+            import atexit
+            import signal
+            atexit.register(self.release)
+            try:
+                for sig in (signal.SIGINT, signal.SIGTERM):
+                    prev_handler = signal.getsignal(sig)
+                    def make_handler(old_h):
+                        def _handler(signum, frame):
+                            self.release()
+                            if callable(old_h):
+                                old_h(signum, frame)
+                            else:
+                                sys.exit(128 + signum)
+                        return _handler
+                    signal.signal(sig, make_handler(prev_handler))
+            except Exception:
+                pass
+            self._registered_cleanup = True
+
+    def engage(self, prompt_for_battery_lock=True):
+        if sys.platform != "darwin":
+            return
+
+        self._ensure_cleanup_handlers()
+
+        # Step 1: Engage native caffeinate assertions
+        if shutil.which("caffeinate"):
             try:
                 pid = str(os.getpid())
-                # -d: prevent display sleep
-                # -i: prevent idle system sleep
-                # -m: prevent disk idle sleep
-                # -s: prevent system sleep on AC power (clamshell mode supported)
-                # -u: declare user activity assertion
                 self.process = subprocess.Popen(
                     ["caffeinate", "-dimsu", "-w", pid],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL
                 )
-                print("[*] macOS Anti-Sleep Sentinel: ACTIVE (Lid-down / Clamshell supported with AC power)")
+                print("[*] macOS Caffeinate Sentinel: ACTIVE (AC Clamshell wake-lock asserted)")
             except Exception as e:
-                print(f"[!] Warning: Could not engage macOS caffeinate: {e}")
+                print(f"[!] Warning: Could not engage caffeinate: {e}")
+
+        # Step 2: Automated Closed-Lid Battery Persistence (pmset disablesleep)
+        # This keeps the MacBook executing with the lid shut even if the charger is unplugged
+        if shutil.which("pmset") and shutil.which("sudo"):
+            try:
+                # Check current pmset status
+                res = subprocess.run(["pmset", "-g"], capture_output=True, text=True, timeout=2)
+                if "disablesleep" in res.stdout and re.search(r"disablesleep\s+1", res.stdout):
+                    print("[*] macOS Closed-Lid Persistence: Already Active in OS (disablesleep=1)")
+                    return
+
+                # Try non-interactive sudo first (cached credentials)
+                p = subprocess.run(["sudo", "-n", "pmset", "-a", "disablesleep", "1"], capture_output=True, text=True)
+                if p.returncode == 0:
+                    self.pmset_engaged = True
+                    print("[*] macOS Closed-Lid Battery Lock: ACTIVE (Runs closed even if power cable is unplugged)")
+                    return
+
+                # If non-interactive sudo failed, prompt if running in interactive terminal
+                if prompt_for_battery_lock and sys.stdin.isatty():
+                    print("\n[?] Enable Closed-Lid Unplugged Mode? (Keeps Mac running closed even if power cable is disconnected)")
+                    print("    Requires one-time macOS admin authorization to lock 'pmset -a disablesleep 1'.")
+                    choice = input("    Authorize closed-lid battery persistence? [Y/n]: ").strip().lower()
+                    if choice in ["", "y", "yes"]:
+                        p2 = subprocess.run(["sudo", "pmset", "-a", "disablesleep", "1"])
+                        if p2.returncode == 0:
+                            self.pmset_engaged = True
+                            print("[*] macOS Closed-Lid Battery Lock: ACTIVE (Will automatically restore normal sleep on exit)")
+                        else:
+                            print("[-] Admin authorization skipped. Standard AC clamshell mode active.")
+                    else:
+                        print("[-] Closed-lid battery lock skipped. Standard AC clamshell mode active.")
+            except Exception as e:
+                pass
 
     def release(self):
+        # 1. Terminate caffeinate process
         if self.process:
             try:
                 self.process.terminate()
             except Exception:
                 pass
             self.process = None
+
+        # 2. Restore pmset disablesleep to 0 if we altered it
+        if self.pmset_engaged and sys.platform == "darwin" and shutil.which("pmset"):
+            try:
+                subprocess.run(["sudo", "-n", "pmset", "-a", "disablesleep", "0"], capture_output=True, timeout=3)
+                print("\n[*] macOS Power Management restored: normal sleep re-enabled.")
+            except Exception:
+                pass
+            self.pmset_engaged = False
 
 
 class HiddenStateManager:
