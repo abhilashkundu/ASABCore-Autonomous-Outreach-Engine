@@ -5712,6 +5712,7 @@ def run_autonomous_outreach(
                 subject = r["subject"]
                 body = r["body"]
                 original_row_idx = r.get("row_idx", idx)
+                active_subject = subject
 
                 # 0. Battery safety voltage cutoff
                 is_crit, batt_pct = sentinel.is_battery_critical()
