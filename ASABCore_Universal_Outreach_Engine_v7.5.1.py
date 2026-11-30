@@ -1638,6 +1638,23 @@ class LocalWebDashboard:
                 pass  # Suppress console HTTP noise
 
             def do_GET(self):
+                if self.path in ["/favicon.ico", "/favicon.svg", "/assets/favicon.svg"]:
+                    fav_svg = (
+                        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+                        '<rect width="64" height="64" rx="14" fill="#07090e"/>'
+                        '<rect x="1" y="1" width="62" height="62" rx="13" fill="none" stroke="#00f5d4" stroke-width="1.5" stroke-opacity="0.3"/>'
+                        '<text x="50%" y="54%" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif" '
+                        'font-weight="900" font-size="20" fill="#ffffff" text-anchor="middle" dominant-baseline="middle">'
+                        'ASAB<tspan fill="#00f5d4">.</tspan></text>'
+                        '</svg>'
+                    )
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/svg+xml")
+                    self.send_header("Cache-Control", "public, max-age=86400")
+                    self.end_headers()
+                    self.wfile.write(fav_svg.encode("utf-8"))
+                    return
+
                 if self.path == "/api/stats":
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
@@ -1664,6 +1681,7 @@ class LocalWebDashboard:
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ASABCore Autonomous Intelligence Hub</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2307090e'/%3E%3Crect x='1' y='1' width='62' height='62' rx='13' fill='none' stroke='%2300f5d4' stroke-width='1.5' stroke-opacity='0.3'/%3E%3Ctext x='50%25' y='54%25' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-weight='900' font-size='20' fill='%23ffffff' text-anchor='middle' dominant-baseline='middle'%3EASAB%3Ctspan fill='%2300f5d4'%3E.%3C/tspan%3E%3C/text%3E%3C/svg%3E">
   <style>
     :root {
       --bg: #07090e;
