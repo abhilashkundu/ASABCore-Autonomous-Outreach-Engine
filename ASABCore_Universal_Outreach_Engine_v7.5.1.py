@@ -930,17 +930,51 @@ class PreDispatchMXGuard:
         if domain in cls._domain_cache:
             return cls._domain_cache[domain]
 
+        is_deliverable, reason = cls._resolve_mail_exchanger(domain)
+        cls._domain_cache[domain] = (is_deliverable, reason)
+        return is_deliverable, reason
+
+    @classmethod
+    def _resolve_mail_exchanger(cls, domain):
+        """Discovers active mail exchanger records (MX) via nslookup, dig, or direct host fallback."""
+        # 1. nslookup (Universal cross-platform: macOS, Linux, Windows)
         try:
-            # Query mail host resolution via port 25 lookup
-            socket.getaddrinfo(domain, 25, socket.AF_INET, socket.SOCK_STREAM)
-            cls._domain_cache[domain] = (True, "deliverable")
-            return True, "deliverable"
-        except socket.gaierror:
-            cls._domain_cache[domain] = (False, "domain_unresolvable_no_mx")
-            return False, "domain_unresolvable_no_mx"
+            proc = subprocess.run(["nslookup", "-type=MX", domain], capture_output=True, text=True, timeout=3)
+            for line in proc.stdout.splitlines():
+                if "mail exchanger =" in line:
+                    return True, "deliverable"
         except Exception:
-            # On transient network timeouts, allow fallback so genuine leads are not lost
-            return True, "unverified_network_timeout"
+            pass
+
+        # 2. dig (macOS, Linux)
+        try:
+            proc = subprocess.run(["dig", "+short", "MX", domain], capture_output=True, text=True, timeout=3)
+            if proc.stdout.strip():
+                return True, "deliverable"
+        except Exception:
+            pass
+
+        # 3. Direct host A/AAAA resolution fallback
+        try:
+            socket.getaddrinfo(domain, 25, socket.AF_INET, socket.SOCK_STREAM)
+            return True, "deliverable"
+        except Exception:
+            pass
+
+        # 4. Check parent domain if domain is a subdomain (e.g. fitt.iitd.ac.in -> iitd.ac.in)
+        parts = domain.split(".")
+        if len(parts) > 2:
+            parent = ".".join(parts[1:])
+            if "." in parent:
+                try:
+                    proc = subprocess.run(["nslookup", "-type=MX", parent], capture_output=True, text=True, timeout=3)
+                    for line in proc.stdout.splitlines():
+                        if "mail exchanger =" in line:
+                            return True, "deliverable"
+                except Exception:
+                    pass
+
+        return False, "domain_unresolvable_no_mx"
 
 
 class SpamScoreAuditor:
@@ -2805,6 +2839,10 @@ class HiddenStateManager:
 
         self._atomic_save_json(self.suppression_list_path, self.suppression_list)
         self.log(f"SUPPRESSION_ADD: {clean} permanently suppressed ({reason})")
+
+    def add_to_suppression(self, email_addr, reason="Pre-dispatch rejection", source_file="auto"):
+        """Adds recipient to persistent suppression list (alias for suppress_recipient)."""
+        return self.suppress_recipient(email_addr, reason=reason, source_file=source_file)
 
     def record_success_fast(self, email_addr, subject, file_hash, filename, current_idx, total_records, metadata=None):
         """Fast dispatch logger: Instant in-memory update + append-only journal (<0.1ms)."""
@@ -5691,11 +5729,23 @@ def run_autonomous_outreach(
                 is_deliverable, mx_reason = PreDispatchMXGuard.validate(email_addr)
                 if not is_deliverable:
                     print(f"[{idx}/{len(records)}] ❌ Pre-dispatch reject: {email_addr} ({mx_reason})")
-                    state.add_to_suppression(email_addr)
-                    unsucc_path = os.path.join(".", UNSUCCESSFUL_CSV_NAME)
+                    state.suppress_recipient(email_addr, reason=f"pre_dispatch_{mx_reason}", source_file=filename)
+                    unsucc_path = state.unsuccessful_csv_path
                     try:
+                        file_exists = os.path.exists(unsucc_path) and os.path.getsize(unsucc_path) > 0
+                        fieldnames = ["failed_recipient", "subject", "reason", "bounce_date", "source_file", "metadata"]
                         with open(unsucc_path, "a", encoding="utf-8", newline="") as uf:
-                            csv.writer(uf).writerow([email_addr, f"pre_dispatch_{mx_reason}", subject, datetime.now(timezone.utc).isoformat()])
+                            writer = csv.DictWriter(uf, fieldnames=fieldnames, extrasaction="ignore")
+                            if not file_exists:
+                                writer.writeheader()
+                            writer.writerow({
+                                "failed_recipient": email_addr,
+                                "subject": active_subject,
+                                "reason": f"pre_dispatch_{mx_reason}",
+                                "bounce_date": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+                                "source_file": os.path.basename(filename),
+                                "metadata": "; ".join(f"{k}={v}" for k, v in r.get("metadata", {}).items()) if r.get("metadata") else ""
+                            })
                     except Exception:
                         pass
                     continue
