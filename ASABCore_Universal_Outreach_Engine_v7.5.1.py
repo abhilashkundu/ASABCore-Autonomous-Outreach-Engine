@@ -58,6 +58,8 @@ Author: ASABCore Executive Team (COO Edition v7.5.1 - Autonomous AI Agent & Outr
 
 import os
 import sys
+import threading
+import math
 import urllib.request
 import urllib.error
 import webbrowser
@@ -300,16 +302,187 @@ RE_BOUNCE_SUBJ = re.compile(r'Subject:\s*"?([^\n\r"]+)"?', re.IGNORECASE)
 RE_BOUNCE_REASON = re.compile(r'Reason:\s*(.*?)(?=\n\s*(?:Subject:|To:|Sending MTA)|\Z)', re.DOTALL | re.IGNORECASE)
 RE_BOUNCE_DIAG = re.compile(r'Diagnostic-Code:\s*(.+)', re.IGNORECASE)
 
+
+class MacOSDisplayBrightnessController:
+    """Zero-dependency macOS display brightness controller utilizing private frameworks & CLI fallbacks."""
+
+    def __init__(self):
+        self.available = False
+        self._mode = None
+        self._get_fn = None
+        self._set_fn = None
+        self._main_display_fn = None
+        self._get_displays_fn = None
+        if sys.platform == "darwin":
+            self._init_darwin()
+
+    def _init_darwin(self):
+        import ctypes
+        import shutil
+
+        # CoreGraphics for display enumeration & main display resolution
+        try:
+            cg_path = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+            if os.path.exists(cg_path):
+                cg = ctypes.cdll.LoadLibrary(cg_path)
+                self._main_display_fn = cg.CGMainDisplayID
+                self._main_display_fn.restype = ctypes.c_uint32
+                self._get_displays_fn = cg.CGGetActiveDisplayList
+                self._get_displays_fn.argtypes = [
+                    ctypes.c_uint32,
+                    ctypes.POINTER(ctypes.c_uint32),
+                    ctypes.POINTER(ctypes.c_uint32)
+                ]
+                self._get_displays_fn.restype = ctypes.c_int32
+        except Exception:
+            pass
+
+        # Method 1: DisplayServices.framework (Standard macOS private framework)
+        try:
+            ds_path = "/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices"
+            if os.path.exists(ds_path):
+                ds = ctypes.cdll.LoadLibrary(ds_path)
+                self._get_fn = ds.DisplayServicesGetBrightness
+                self._get_fn.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_float)]
+                self._get_fn.restype = ctypes.c_int32
+                self._set_fn = ds.DisplayServicesSetBrightness
+                self._set_fn.argtypes = [ctypes.c_uint32, ctypes.c_float]
+                self._set_fn.restype = ctypes.c_int32
+                self._mode = "DisplayServices"
+                self.available = True
+                return
+        except Exception:
+            pass
+
+        # Method 2: CoreDisplay.framework fallback
+        try:
+            cd_path = "/System/Library/Frameworks/CoreDisplay.framework/CoreDisplay"
+            if os.path.exists(cd_path):
+                cd = ctypes.cdll.LoadLibrary(cd_path)
+                self._get_fn = cd.CoreDisplay_Display_GetUserBrightness
+                self._get_fn.argtypes = [ctypes.c_uint32]
+                self._get_fn.restype = ctypes.c_double
+                self._set_fn = cd.CoreDisplay_Display_SetUserBrightness
+                self._set_fn.argtypes = [ctypes.c_uint32, ctypes.c_double]
+                self._set_fn.restype = None
+                self._mode = "CoreDisplay"
+                self.available = True
+                return
+        except Exception:
+            pass
+
+        # Method 3: CLI 'brightness' tool fallback
+        if shutil.which("brightness"):
+            self._mode = "cli"
+            self.available = True
+
+    def _get_display_ids(self):
+        import ctypes
+        if self._get_displays_fn:
+            try:
+                max_d = 16
+                displays = (ctypes.c_uint32 * max_d)()
+                count = ctypes.c_uint32(0)
+                ret = self._get_displays_fn(max_d, displays, ctypes.byref(count))
+                if ret == 0 and count.value > 0:
+                    return [displays[i] for i in range(count.value)]
+            except Exception:
+                pass
+        if self._main_display_fn:
+            try:
+                return [self._main_display_fn()]
+            except Exception:
+                pass
+        return [0]
+
+    def get_brightness(self):
+        if not self.available:
+            return None
+        import ctypes
+        import re
+        import subprocess
+        try:
+            display_ids = self._get_display_ids()
+            d_id = display_ids[0] if display_ids else 0
+            if self._mode == "DisplayServices":
+                val = ctypes.c_float()
+                if self._get_fn(d_id, ctypes.byref(val)) == 0:
+                    return max(0.0, min(1.0, float(val.value)))
+            elif self._mode == "CoreDisplay":
+                val = self._get_fn(d_id)
+                if val is not None and val >= 0:
+                    return max(0.0, min(1.0, float(val)))
+            elif self._mode == "cli":
+                res = subprocess.run(["brightness", "-l"], capture_output=True, text=True, timeout=1.5)
+                m = re.search(r"brightness\s+([0-9.]+)", res.stdout)
+                if m:
+                    return max(0.0, min(1.0, float(m.group(1))))
+        except Exception:
+            pass
+        return None
+
+    def set_brightness(self, val):
+        if not self.available:
+            return False
+        import ctypes
+        import subprocess
+        val = max(0.0, min(1.0, float(val)))
+        success = False
+        try:
+            display_ids = self._get_display_ids()
+            if self._mode == "DisplayServices":
+                for d_id in display_ids:
+                    if self._set_fn(d_id, ctypes.c_float(val)) == 0:
+                        success = True
+            elif self._mode == "CoreDisplay":
+                for d_id in display_ids:
+                    self._set_fn(d_id, ctypes.c_double(val))
+                    success = True
+            elif self._mode == "cli":
+                res = subprocess.run(["brightness", str(round(val, 4))], capture_output=True, timeout=1.5)
+                success = (res.returncode == 0)
+        except Exception:
+            pass
+        return success
+
+    @staticmethod
+    def cosine_ease(x):
+        """Cosine S-curve easing factor: f(0)=0.0, f(1)=1.0 with smooth acceleration and deceleration."""
+        return 0.5 * (1.0 - math.cos(math.pi * max(0.0, min(1.0, x))))
+
+    def fade_brightness(self, from_val, to_val, duration=1.0, steps=25, abort_fn=None):
+        """Performs a smooth cinematic cosine-ease brightness fade curve between from_val and to_val."""
+        if not self.available:
+            return False
+        from_val = max(0.0, min(1.0, float(from_val)))
+        to_val = max(0.0, min(1.0, float(to_val)))
+        steps = max(5, int(steps))
+        dt = max(0.01, duration / steps)
+
+        for i in range(steps + 1):
+            if abort_fn and abort_fn():
+                return False
+            t = i / steps
+            factor = self.cosine_ease(t)
+            current = from_val + (to_val - from_val) * factor
+            self.set_brightness(current)
+            if i < steps:
+                time.sleep(dt)
+        return True
+
 class CrossPlatformPowerSentinel:
-    """Universal power & sleep manager with closed-lid battery persistence and low-voltage cutoff.
+    """Universal power & sleep manager with closed-lid battery persistence, auto-dim, and low-voltage cutoff.
 
     Cross-platform features:
     1. macOS: Native `caffeinate -dimsu` assertion + `pmset -a disablesleep 1` closed-lid lock.
-    2. Windows: Native `kernel32.SetThreadExecutionState` continuous system & execution lock.
-    3. Linux: `systemd-inhibit` fallback or no-op background resilience.
-    4. Battery Safety Cutoff: Monitors remaining battery percentage. If discharging and charge
+    2. macOS Clamshell Screen Dimmer: Detects lid close via hardware IOKit registry and smoothly dims
+       screen to 0% backlight via cinematic cosine curve. On lid open, automatically brightens back
+       to last saved brightness level. Failsafe restoration on exit.
+    3. Windows: Native `kernel32.SetThreadExecutionState` continuous system & execution lock.
+    4. Linux: `systemd-inhibit` fallback or no-op background resilience.
+    5. Battery Safety Cutoff: Monitors remaining battery percentage. If discharging and charge
        drops below critical threshold (default 15%), safely triggers checkpoint save and pauses.
-    5. Failsafe Auto-Restoration: Restores original power settings across all OS environments on exit.
+    6. Failsafe Auto-Restoration: Restores original power settings across all OS environments on exit.
     """
 
     def __init__(self, battery_cutoff_pct=15):
@@ -320,6 +493,13 @@ class CrossPlatformPowerSentinel:
         self._registered_cleanup = False
         self.prior_disablesleep = None
         self.prior_sleep_value = None
+
+        # macOS Display Brightness & Clamshell Dimmer
+        self.display_ctrl = MacOSDisplayBrightnessController()
+        self.clamshell_thread = None
+        self.clamshell_stop = threading.Event()
+        self.is_display_dimmed = False
+        self.saved_brightness = 0.75
 
     def _ensure_cleanup_handlers(self):
         if not self._registered_cleanup:
@@ -388,6 +568,93 @@ class CrossPlatformPowerSentinel:
             return True, pct
         return False, pct
 
+    def check_clamshell_state(self):
+        """Checks macOS hardware clamshell state. Returns True if lid closed, False if open, None if unknown/unsupported."""
+        if sys.platform != "darwin":
+            return None
+        try:
+            # Method 1: IOKit fast query
+            res = subprocess.run(["ioreg", "-r", "-k", "AppleClamshellState"], capture_output=True, text=True, timeout=1.5)
+            if res.returncode == 0 and "AppleClamshellState" in res.stdout:
+                if re.search(r'"AppleClamshellState"\s*=\s*(Yes|True|1)', res.stdout, re.IGNORECASE):
+                    return True
+                if re.search(r'"AppleClamshellState"\s*=\s*(No|False|0)', res.stdout, re.IGNORECASE):
+                    return False
+
+            # Method 2: IOPMrootDomain query fallback
+            res2 = subprocess.run(["ioreg", "-c", "IOPMrootDomain"], capture_output=True, text=True, timeout=1.5)
+            if res2.returncode == 0 and "AppleClamshellState" in res2.stdout:
+                if re.search(r'"AppleClamshellState"\s*=\s*(Yes|True|1)', res2.stdout, re.IGNORECASE):
+                    return True
+                if re.search(r'"AppleClamshellState"\s*=\s*(No|False|0)', res2.stdout, re.IGNORECASE):
+                    return False
+        except Exception:
+            pass
+        return None
+
+    def _start_clamshell_monitor(self):
+        """Spawns non-blocking background watcher that smoothly dims display on lid-close and restores on lid-open."""
+        if sys.platform != "darwin" or self.clamshell_thread is not None or not self.display_ctrl.available:
+            return
+        self.clamshell_stop.clear()
+
+        def clamshell_worker():
+            while not self.clamshell_stop.is_set():
+                try:
+                    lid_closed = self.check_clamshell_state()
+                    if lid_closed is not None:
+                        EngineRuntimeState.clamshell_closed = bool(lid_closed)
+
+                        if lid_closed and not self.is_display_dimmed:
+                            # Lid closed transition -> Smooth cosine dim curve to 0.0
+                            cur = self.display_ctrl.get_brightness()
+                            if cur is not None and cur > 0.05:
+                                self.saved_brightness = cur
+                            fade_start = cur if cur is not None else self.saved_brightness
+                            pct_from = int(fade_start * 100)
+                            print(f"\n[*] macOS Clamshell Closed: Engaging power-saving dim curve ({pct_from}% -> 0%)...")
+                            completed = self.display_ctrl.fade_brightness(
+                                from_val=fade_start,
+                                to_val=0.0,
+                                duration=1.0,
+                                steps=25,
+                                abort_fn=lambda: self.clamshell_stop.is_set() or (self.check_clamshell_state() is False)
+                            )
+                            if completed:
+                                self.is_display_dimmed = True
+                                EngineRuntimeState.display_dimmed = True
+                                EngineRuntimeState.screen_brightness = 0.0
+                                print("[*] macOS Screen Dimmed: Display powered down (0% backlight) to maximize battery.")
+                        elif (not lid_closed) and self.is_display_dimmed:
+                            # Lid opened transition -> Smooth cosine bright curve to saved_brightness
+                            target_b = max(0.15, self.saved_brightness)
+                            pct_target = int(target_b * 100)
+                            print(f"\n[*] macOS Clamshell Opened: Engaging adaptive bright curve (0% -> {pct_target}%)...")
+                            completed = self.display_ctrl.fade_brightness(
+                                from_val=0.0,
+                                to_val=target_b,
+                                duration=1.0,
+                                steps=25,
+                                abort_fn=lambda: self.clamshell_stop.is_set() or (self.check_clamshell_state() is True)
+                            )
+                            if completed:
+                                self.is_display_dimmed = False
+                                EngineRuntimeState.display_dimmed = False
+                                EngineRuntimeState.screen_brightness = round(target_b, 2)
+                                print(f"[*] macOS Screen Restored: Display restored to {pct_target}% brightness.")
+                        elif (not lid_closed) and (not self.is_display_dimmed):
+                            # Sample manual adjustments while lid is open
+                            cur = self.display_ctrl.get_brightness()
+                            if cur is not None and cur > 0.05:
+                                self.saved_brightness = cur
+                                EngineRuntimeState.screen_brightness = round(cur, 2)
+                except Exception:
+                    pass
+                self.clamshell_stop.wait(1.0)
+
+        self.clamshell_thread = threading.Thread(target=clamshell_worker, daemon=True, name="MacOSClamshellDimmer")
+        self.clamshell_thread.start()
+
     def engage(self, prompt_for_battery_lock=True):
         self._ensure_cleanup_handlers()
 
@@ -417,25 +684,30 @@ class CrossPlatformPowerSentinel:
 
                     if self.prior_disablesleep == "1":
                         print("[*] macOS Closed-Lid Persistence: Already Active in OS (disablesleep=1)")
-                        return
-
-                    p = subprocess.run(["sudo", "-n", "pmset", "-a", "disablesleep", "1"], capture_output=True, text=True)
-                    if p.returncode == 0:
-                        self.pmset_engaged = True
-                        print("[*] macOS Closed-Lid Battery Lock: ACTIVE (Runs closed even if power cable is unplugged)")
-                        return
-
-                    if prompt_for_battery_lock and sys.stdin.isatty():
-                        print("\n[?] Enable Closed-Lid Unplugged Mode? (Keeps Mac running closed even if power cable is disconnected)")
-                        print("    Requires one-time macOS admin authorization to lock 'pmset -a disablesleep 1'.")
-                        choice = input("    Authorize closed-lid battery persistence? [Y/n]: ").strip().lower()
-                        if choice in ["", "y", "yes"]:
-                            p2 = subprocess.run(["sudo", "pmset", "-a", "disablesleep", "1"])
-                            if p2.returncode == 0:
-                                self.pmset_engaged = True
-                                print("[*] macOS Closed-Lid Battery Lock: ACTIVE (Will restore normal sleep on exit)")
+                    else:
+                        p = subprocess.run(["sudo", "-n", "pmset", "-a", "disablesleep", "1"], capture_output=True, text=True)
+                        if p.returncode == 0:
+                            self.pmset_engaged = True
+                            print("[*] macOS Closed-Lid Battery Lock: ACTIVE (Runs closed even if power cable is unplugged)")
+                        elif prompt_for_battery_lock and sys.stdin.isatty():
+                            print("\n[?] Enable Closed-Lid Unplugged Mode? (Keeps Mac running closed even if power cable is disconnected)")
+                            print("    Requires one-time macOS admin authorization to lock 'pmset -a disablesleep 1'.")
+                            choice = input("    Authorize closed-lid battery persistence? [Y/n]: ").strip().lower()
+                            if choice in ["", "y", "yes"]:
+                                p2 = subprocess.run(["sudo", "pmset", "-a", "disablesleep", "1"])
+                                if p2.returncode == 0:
+                                    self.pmset_engaged = True
+                                    print("[*] macOS Closed-Lid Battery Lock: ACTIVE (Will restore normal sleep on exit)")
                 except Exception:
                     pass
+
+            # Initialize display brightness & clamshell monitor thread
+            if self.display_ctrl.available:
+                cur_b = self.display_ctrl.get_brightness()
+                if cur_b is not None and cur_b > 0.05:
+                    self.saved_brightness = cur_b
+                self._start_clamshell_monitor()
+                print("[*] macOS Clamshell Dimmer:    ACTIVE (Power-saving curve: dims to 0% on lid-close • auto-brightens on open)")
 
         # Windows power execution state
         elif sys.platform.startswith("win"):
@@ -454,6 +726,27 @@ class CrossPlatformPowerSentinel:
             print("[*] Linux Power Sentinel: ACTIVE (Running background execution profile)")
 
     def release(self):
+        # 1. Stop background clamshell monitor thread
+        if self.clamshell_thread:
+            self.clamshell_stop.set()
+            try:
+                self.clamshell_thread.join(timeout=1.5)
+            except Exception:
+                pass
+            self.clamshell_thread = None
+
+        # 2. Restore display brightness if currently dimmed or left at 0%
+        if self.display_ctrl and self.display_ctrl.available:
+            cur_b = self.display_ctrl.get_brightness()
+            if self.is_display_dimmed or (cur_b is not None and cur_b < 0.05):
+                target_b = max(0.2, getattr(self, "saved_brightness", 0.75))
+                self.display_ctrl.set_brightness(target_b)
+                self.is_display_dimmed = False
+                EngineRuntimeState.display_dimmed = False
+                EngineRuntimeState.screen_brightness = round(target_b, 2)
+                print(f"\n[*] macOS Power Sentinel Exit: Restored screen brightness to {int(target_b * 100)}%.")
+
+        # 3. Terminate caffeinate process
         if self.process:
             try:
                 self.process.terminate()
@@ -461,6 +754,7 @@ class CrossPlatformPowerSentinel:
                 pass
             self.process = None
 
+        # 4. Revert pmset disablesleep
         if self.pmset_engaged and sys.platform == "darwin" and shutil.which("pmset"):
             restore_target = self.prior_disablesleep if self.prior_disablesleep is not None else "0"
             try:
@@ -470,6 +764,7 @@ class CrossPlatformPowerSentinel:
                 pass
             self.pmset_engaged = False
 
+        # 5. Restore Windows execution state
         if self.win_engaged and sys.platform.startswith("win"):
             try:
                 import ctypes
@@ -1525,6 +1820,9 @@ class StateEncryptionManager:
 class EngineRuntimeState:
     """Synchronized shared state between Terminal Engine (source of truth) and Local Web GUI."""
     status = "idle"            # idle | running | paused | completed
+    clamshell_closed = False
+    display_dimmed = False
+    screen_brightness = 1.0
     mode = "dry_run"          # dry_run | live
     speed_mode = "balanced"   # relaxed | balanced | turbo
     current_file = "None"
@@ -1618,6 +1916,9 @@ class LocalWebDashboard:
             "current_recipient": EngineRuntimeState.current_recipient,
             "pause_requested": EngineRuntimeState.pause_requested,
             "ai_status": EngineRuntimeState.ai_status,
+            "clamshell_closed": EngineRuntimeState.clamshell_closed,
+            "display_dimmed": EngineRuntimeState.display_dimmed,
+            "screen_brightness": EngineRuntimeState.screen_brightness,
             "total_sent": total_sent,
             "total_bounces": total_bounces,
             "delivery_rate": delivery_rate,
@@ -1802,6 +2103,25 @@ class LocalWebDashboard:
           document.getElementById('lead-progress-bar').style.width = d.progress_pct + '%';
           document.getElementById('current-lead-lbl').innerText = d.current_recipient !== 'None' ? d.current_recipient : 'Idle / Standby';
           document.getElementById('active-mode-lbl').innerText = d.mode.toUpperCase() + ' (' + d.speed_mode.toUpperCase() + ')';
+
+          const clamPill = document.getElementById('clamshell-pill');
+          if (clamPill && d.clamshell_closed !== undefined) {
+            clamPill.style.display = 'inline-flex';
+            if (d.clamshell_closed) {
+              clamPill.style.borderColor = 'rgba(129, 140, 248, 0.4)';
+              clamPill.style.background = 'rgba(129, 140, 248, 0.15)';
+              clamPill.style.color = '#a5b4fc';
+              document.getElementById('clamshell-icon').innerText = '🌙';
+              document.getElementById('clamshell-txt').innerText = 'Lid Closed (0% Auto-Dim)';
+            } else {
+              const bPct = Math.round((d.screen_brightness !== undefined ? d.screen_brightness : 1.0) * 100);
+              clamPill.style.borderColor = 'rgba(0, 245, 212, 0.3)';
+              clamPill.style.background = 'rgba(0, 245, 212, 0.1)';
+              clamPill.style.color = '#00f5d4';
+              document.getElementById('clamshell-icon').innerText = '💻';
+              document.getElementById('clamshell-txt').innerText = 'Lid Open (' + bPct + '%)';
+            }
+          }
           
           const pauseBtn = document.getElementById('btn-pause-toggle');
           if (d.pause_requested) {
@@ -1845,6 +2165,7 @@ class LocalWebDashboard:
           <span>🌐</span> <span>asabcore.com</span> ↗
         </a>
         <div class="status-pill"><div class="pulse-dot"></div> <span id="active-mode-lbl">TERMINAL SYNCED</span></div>
+        <div id="clamshell-pill" class="status-pill" style="border-color: rgba(0, 245, 212, 0.3); background: rgba(0, 245, 212, 0.1); color: #00f5d4; display: none;"><span id="clamshell-icon">💻</span> <span id="clamshell-txt">Lid Open (100%)</span></div>
       </div>
     </div>
 
@@ -4965,7 +5286,7 @@ class InteractiveConfigWizard:
                 print(f"  [H] Email Health Score:  {self.health_audit_cache['score']}/100 [{self.health_audit_cache['grade']}]")
             else:
                 print(f"  [H] Email Health Audit:  [Press H to Run Live Health & Reputation Audit]")
-            print(f"  [-] macOS Sleep Guard:   ACTIVE (caffeinate enabled)")
+            print(f"  [-] macOS Power & Screen: ACTIVE (caffeinate + auto-dim 0% on lid close with smooth curve)")
             print(f"  [-] Permanent Suppress:  {len(self.state.suppression_list)} addresses blocked across all runs")
             print("--------------------------------------------------------------------------------")
 
