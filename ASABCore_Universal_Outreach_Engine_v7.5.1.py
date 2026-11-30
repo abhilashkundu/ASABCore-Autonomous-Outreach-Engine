@@ -6056,6 +6056,17 @@ def run_autonomous_outreach(
             state.flush_snapshots(file_hash, filename, total_file_records, total_file_records, "completed")
             print(f"\n[✓] Batch Completed: {filename} ({len(records)} dispatches attempted)")
 
+            # Auto-archive executed file to leads_executed/ folder
+            try:
+                os.makedirs(EXECUTED_LEADS_DIR, exist_ok=True)
+                dest_f = os.path.join(EXECUTED_LEADS_DIR, os.path.basename(filename))
+                if os.path.exists(filename) and os.path.abspath(filename) != os.path.abspath(dest_f):
+                    shutil.move(filename, dest_f)
+                    print(f"[*] Archived executed lead batch to: {dest_f}")
+                    EngineRuntimeState.log(f"BATCH_ARCHIVED: {filename} -> {dest_f}")
+            except Exception as arch_ex:
+                print(f"[*] Archive note: {arch_ex}")
+
             # Post-Batch Inbox Interaction & Bounce Harvesting
             if bounce_harvest:
                 print(f"\n[*] Scanning Inbox for bounces & prospect replies for {filename}...")
@@ -6095,6 +6106,284 @@ def run_autonomous_outreach(
         print(f"\n[✓] Outreach session ended. Total dispatched this run: {sends_session}")
         print(f"[*] Lifetime sent history: {len(state.sent_recipients)} recipients logged.")
         print(f"[*] Persistent suppression list: {len(state.suppression_list)} permanently blocked recipients.")
+
+
+def discover_candidate_files():
+    """Discovers pending lead files prioritized from leads_list/ with root fallback."""
+    discovered = []
+    if os.path.exists(DEFAULT_LEADS_DIR):
+        for ext in ["*.csv", "*.json", "*.txt"]:
+            for f in glob.glob(os.path.join(DEFAULT_LEADS_DIR, ext)):
+                b = os.path.basename(f).lower()
+                if "unsuccessful" in b or "bounce" in b or "suppression" in b or b in ["sent_history.json", "leads_sample.csv"]:
+                    continue
+                discovered.append(f)
+    if not discovered:
+        for ext in ["*.csv", "*.json", "*.txt"]:
+            for f in glob.glob(ext):
+                b = os.path.basename(f).lower()
+                if "unsuccessful" in b or "bounce" in b or "suppression" in b or b in ["sent_history.json", "leads_sample.csv"]:
+                    continue
+                discovered.append(f)
+    discovered.sort()
+    return discovered
+
+
+def run_interactive_cockpit_session():
+    """Persistent interactive cockpit command center loop.
+    
+    Keeps the engine session open across actions, errors, and audits until the user explicitly exits.
+    Synchronizes in real-time with the Localhost Web GUI and live sent/rejected ledgers.
+    """
+    web_dashboard = LocalWebDashboard(port=8080)
+    web_dashboard.start_background()
+    EngineRuntimeState.status = "idle"
+    EngineRuntimeState.log("ASABCore Master Command Center initialized.")
+
+    session_config = {
+        "provider_key": "godaddy_titan",
+        "speed_mode": "balanced",
+        "custom_delay": None,
+        "bounce_harvest": True,
+        "target_file": None,
+        "custom_smtp": None,
+        "custom_imap": None
+    }
+
+    temp_state = HiddenStateManager()
+    discovered_files = discover_candidate_files()
+    wizard = InteractiveConfigWizard(temp_state, discovered_files)
+
+    while True:
+        try:
+            temp_state = HiddenStateManager()
+            discovered_files = discover_candidate_files()
+            wizard.candidate_files = discovered_files
+
+            TerminalUI.banner()
+            p_name = MAIL_PROVIDERS.get(session_config["provider_key"], {}).get("name", "Custom SMTP/IMAP")
+            active_f = session_config["target_file"] or (discovered_files[0] if discovered_files else "None (Drop into leads_list/)")
+            web_url = f"http://localhost:{web_dashboard.port or 8080}"
+
+            print(f"[*] Official Platform:     https://asabcore.com • v{CURRENT_VERSION}")
+            print(f"[*] Localhost Cockpit:     {web_url} (Live Auto-Sync)")
+            print(f"[*] Default Leads Intake:  {DEFAULT_LEADS_DIR}/ (Incoming) -> {EXECUTED_LEADS_DIR}/ (Archive)")
+            print(f"[*] Engine Status:         {EngineRuntimeState.status.upper()}")
+            print(f"[*] Active Mail Provider:  {p_name}")
+            print(f"[*] Pacing Profile:        {session_config['speed_mode'].upper()}")
+            print(f"[*] Dispatched History:    {len(temp_state.sent_recipients)} logged leads")
+            print(f"[*] Suppressed / Bounces:  {len(temp_state.suppression_list)} blocked recipients")
+            print(f"[*] Leads Queue Target:    {active_f} ({len(discovered_files)} file(s) available)")
+            print("─" * 80)
+            print("                 ASABCORE ENGINE — MASTER COMMAND CENTER")
+            print("─" * 80)
+            print("  [1] Start / Resume Lead Outreach Dispatch (Sequential Live Queue)")
+            print("  [2] Run Pre-Flight Dry-Run & Viability Audit (Zero Risk Preview)")
+            print("  [3] Run Standalone Inbox & Bounce Purge Audit (IMAP)")
+            print("  [4] Inspect Domain Health & Sender Reputation Score (/100)")
+            print("  [5] Configure Provider, Pacing & Queue (Setup Wizard)")
+            print("  [6] View Dispatched & Rejected Ledgers (Terminal & Web)")
+            print("  [7] Hardware Profiler & macOS Clamshell Sentinel Status")
+            print("  [0] Gracefully Exit Engine Session")
+            print("─" * 80)
+            
+            choice = input("\n[?] Select Command Center Option [1-7, 0 to exit] (Default: 1): ").strip()
+            if not choice:
+                choice = "1"
+
+            if choice == "1":
+                print("\n[*] Initializing Live Outreach Dispatch Queue...")
+                EngineRuntimeState.status = "running"
+                EngineRuntimeState.mode = "live"
+                try:
+                    run_autonomous_outreach(
+                        dry_run=False,
+                        speed_mode=session_config["speed_mode"],
+                        custom_delay=session_config["custom_delay"],
+                        check_inbox_only=False,
+                        provider_key=session_config["provider_key"],
+                        target_file=session_config["target_file"],
+                        bounce_harvest=session_config["bounce_harvest"],
+                        custom_smtp=session_config["custom_smtp"],
+                        custom_imap=session_config["custom_imap"]
+                    )
+                except KeyboardInterrupt:
+                    print("\n[!] Outreach paused by user.")
+                    EngineRuntimeState.status = "paused"
+                    EngineRuntimeState.log("Outreach paused by user via Ctrl+C.")
+                except Exception as ex:
+                    print(f"\n[❌ OUTREACH EXECUTION ERROR]: {ex}")
+                    traceback.print_exc()
+                    EngineRuntimeState.status = "error"
+                    EngineRuntimeState.log(f"Runtime execution error: {ex}")
+                finally:
+                    EngineRuntimeState.status = "idle"
+                    print("\n" + "─" * 80)
+                    input("[✓ Outreach execution finished or paused. Press Enter to return to Command Center...]")
+
+            elif choice == "2":
+                print("\n[*] Running Pre-Flight Dry-Run & Verification Audit...")
+                EngineRuntimeState.status = "running"
+                EngineRuntimeState.mode = "dry_run"
+                try:
+                    run_autonomous_outreach(
+                        dry_run=True,
+                        speed_mode=session_config["speed_mode"],
+                        custom_delay=session_config["custom_delay"],
+                        check_inbox_only=False,
+                        provider_key=session_config["provider_key"],
+                        target_file=session_config["target_file"],
+                        bounce_harvest=False,
+                        custom_smtp=session_config["custom_smtp"],
+                        custom_imap=session_config["custom_imap"]
+                    )
+                except Exception as ex:
+                    print(f"\n[!] Dry run audit error: {ex}")
+                    traceback.print_exc()
+                finally:
+                    EngineRuntimeState.status = "idle"
+                    print("\n" + "─" * 80)
+                    input("[✓ Pre-flight dry-run completed. Press Enter to return to Command Center...]")
+
+            elif choice == "3":
+                print("\n[*] Initiating Standalone Inbox & Bounce Purge Audit (IMAP)...")
+                EngineRuntimeState.status = "running"
+                EngineRuntimeState.mode = "inbox_audit"
+                try:
+                    run_autonomous_outreach(
+                        dry_run=False,
+                        speed_mode=session_config["speed_mode"],
+                        custom_delay=session_config["custom_delay"],
+                        check_inbox_only=True,
+                        provider_key=session_config["provider_key"],
+                        target_file=None,
+                        bounce_harvest=True,
+                        custom_smtp=session_config["custom_smtp"],
+                        custom_imap=session_config["custom_imap"]
+                    )
+                except Exception as ex:
+                    print(f"\n[!] Inbox audit error: {ex}")
+                    traceback.print_exc()
+                finally:
+                    EngineRuntimeState.status = "idle"
+                    print("\n" + "─" * 80)
+                    input("[✓ Inbox audit completed. Press Enter to return to Command Center...]")
+
+            elif choice == "4":
+                print("\n[*] Inspecting Domain Health & Deliverability Score...")
+                try:
+                    wizard.run_health_check_flow()
+                    session_config["speed_mode"] = wizard.speed_mode
+                except Exception as ex:
+                    print(f"\n[!] Health check error: {ex}")
+                print("\n" + "─" * 80)
+                input("[Press Enter to return to Command Center...]")
+
+            elif choice == "5":
+                print("\n[*] Launching Interactive Configuration Wizard...")
+                try:
+                    cfg = wizard.run_wizard()
+                    session_config["provider_key"] = cfg["provider_key"]
+                    session_config["speed_mode"] = cfg["speed_mode"]
+                    session_config["custom_delay"] = cfg["custom_delay"]
+                    session_config["bounce_harvest"] = cfg["bounce_harvest"]
+                    session_config["target_file"] = cfg["target_file"]
+                    session_config["custom_smtp"] = cfg.get("custom_smtp")
+                    session_config["custom_imap"] = cfg.get("custom_imap")
+
+                    print(f"\n[✓] Session configuration updated successfully!")
+                    run_now = input("\n[?] Execute this configuration immediately? (y/n, default: y): ").strip().lower()
+                    if run_now != "n":
+                        run_autonomous_outreach(
+                            dry_run=(cfg["mode"] == "dry_run"),
+                            speed_mode=cfg["speed_mode"],
+                            custom_delay=cfg["custom_delay"],
+                            check_inbox_only=(cfg["mode"] == "inbox_only"),
+                            provider_key=cfg["provider_key"],
+                            target_file=cfg["target_file"],
+                            bounce_harvest=cfg["bounce_harvest"],
+                            custom_smtp=cfg.get("custom_smtp"),
+                            custom_imap=cfg.get("custom_imap")
+                        )
+                except Exception as ex:
+                    print(f"\n[!] Configuration wizard error: {ex}")
+                    traceback.print_exc()
+                print("\n" + "─" * 80)
+                input("[Press Enter to return to Command Center...]")
+
+            elif choice == "6":
+                print("\n" + "═" * 80)
+                print("                   ASABCORE DISPATCH & REJECTION LEDGERS")
+                print("═" * 80)
+                m = web_dashboard._gather_metrics()
+                s_list = m.get("sent_ledger", [])
+                r_list = m.get("rejected_ledger", [])
+
+                print(f"\n[*] SENT OUTREACH LEDGER ({len(s_list)} records logged):")
+                print(f"{'TIMESTAMP':<20} | {'RECIPIENT':<32} | {'SOURCE BATCH':<18} | {'STATUS'}")
+                print("─" * 80)
+                for s in s_list[:15]:
+                    ts = str(s.get('time', 'N/A'))[:19]
+                    em = str(s.get('email', 'N/A'))[:32]
+                    src = os.path.basename(str(s.get('source', 'leads_list')))[:18]
+                    print(f"{ts:<20} | {em:<32} | {src:<18} | [✓ DELIVERED]")
+                if not s_list:
+                    print("  (No dispatched leads recorded yet)")
+
+                print(f"\n[*] REJECTED & BOUNCE LEDGER ({len(r_list)} records blocked):")
+                print(f"{'TIMESTAMP':<20} | {'RECIPIENT':<32} | {'REASON':<20}")
+                print("─" * 80)
+                for r in r_list[:15]:
+                    ts = str(r.get('time', 'N/A'))[:19]
+                    em = str(r.get('email', 'N/A'))[:32]
+                    rs = str(r.get('reason', 'delivery_failure'))[:20]
+                    print(f"{ts:<20} | {em:<32} | {rs:<20}")
+                if not r_list:
+                    print("  (Zero rejections or bounces. Deliverability is clean!)")
+
+                print(f"\n💡 Full interactive table with search & filtering: {web_url}")
+                print("─" * 80)
+                input("[Press Enter to return to Command Center...]")
+
+            elif choice == "7":
+                print("\n" + "═" * 80)
+                print("         HARDWARE PROFILER & MACOS CLAMSHELL SENTINEL STATUS")
+                print("═" * 80)
+                try:
+                    LocalAIOrchestrator.profile_system_hardware()
+                except Exception:
+                    pass
+                try:
+                    sent = MacSleepSentinel(enable_lid_sleep_bypass=True, enable_screen_dim=True)
+                    batt = sent.check_battery_status()
+                    print(f"\n[*] macOS Battery Level:     {batt.get('percent', 100)}% ({'Charging' if batt.get('charging') else 'Battery'})")
+                    print(f"[*] Clamshell Lid State:    {'Closed' if sent.is_clamshell_closed() else 'Open'}")
+                    print(f"[*] Auto-Dim Curve:         Smooth cosine curve to 0% brightness")
+                except Exception as ex:
+                    print(f"[*] Sentinel Status: {ex}")
+                print("─" * 80)
+                input("[Press Enter to return to Command Center...]")
+
+            elif choice == "0":
+                confirm = input("\n[?] Are you sure you want to exit the ASABCore outreach session? (y/n, default: y): ").strip().lower()
+                if confirm != "n":
+                    MacSleepSentinel().release()
+                    print("\n[*] macOS Power Management & display settings verified.")
+                    print("[✓] ASABCore Autonomous Outreach Engine session terminated safely.")
+                    print("[*] Official Platform: https://asabcore.com • Goodbye!\n")
+                    break
+
+            else:
+                print(f"\n[!] Unknown option '{choice}'. Please select from [1-7, 0].")
+                time.sleep(1)
+
+        except KeyboardInterrupt:
+            print("\n")
+            confirm = input("[?] Exit engine session? (y/n, default: n): ").strip().lower()
+            if confirm == "y":
+                MacSleepSentinel().release()
+                print("\n[✓] Session closed safely.")
+                break
 
 
 if __name__ == "__main__":
@@ -6214,22 +6503,9 @@ if __name__ == "__main__":
                 discovered_files.append(f)
     discovered_files.sort()
 
-    # Launch interactive wizard by default if in terminal and not forced non-interactive
+    # Launch interactive master cockpit session by default if in terminal and not forced non-interactive
     if (not has_flags or force_interactive) and not force_non_interactive and sys.stdin.isatty():
-        wizard = InteractiveConfigWizard(temp_state, discovered_files)
-        config = wizard.run_wizard()
-
-        run_autonomous_outreach(
-            dry_run=(config["mode"] == "dry_run"),
-            speed_mode=config["speed_mode"],
-            custom_delay=config["custom_delay"],
-            check_inbox_only=(config["mode"] == "inbox_only"),
-            provider_key=config["provider_key"],
-            target_file=config["target_file"],
-            bounce_harvest=config["bounce_harvest"],
-            custom_smtp=config.get("custom_smtp"),
-            custom_imap=config.get("custom_imap")
-        )
+        run_interactive_cockpit_session()
     else:
         # CLI headless mode parsing
         is_dry_run = "--dry-run" in sys.argv or "-d" in sys.argv
