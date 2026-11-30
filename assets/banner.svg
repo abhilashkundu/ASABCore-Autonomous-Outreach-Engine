@@ -83,7 +83,7 @@
     <!-- Badge 1: Version 7.5 -->
     <g transform="translate(-400, 0)">
       <rect x="-65" y="-15" width="130" height="30" rx="8" fill="url(#card_bg)" stroke="#00f5d4" stroke-width="1.2"/>
-      <text x="0" y="5" text-anchor="middle" font-family="monospace" font-weight="700" font-size="11" fill="#00f5d4">v7.5.0 ENTERPRISE</text>
+      <text x="0" y="5" text-anchor="middle" font-family="monospace" font-weight="700" font-size="11" fill="#00f5d4">v7.5.1 ENTERPRISE</text>
     </g>
 
     <!-- Badge 2: Local AI & Ollama -->
@@ -119,7 +119,7 @@
     <text x="92" y="22" font-family="monospace" font-size="11" fill="#94a3b8">ENGINE STATUS: <tspan fill="#00f5d4">ONLINE</tspan> [PORT 8080]</text>
     
     <!-- Center: Brand Attribution -->
-    <text x="600" y="22" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="600" font-size="12" letter-spacing="1px" fill="#475569">asabcore.com • Crafted by ASABCore Systems</text>
+    <text x="600" y="22" text-anchor="middle" font-family="system-ui, -apple-system, BlinkMacSystemFont, sans-serif" font-weight="700" font-size="13" letter-spacing="1px" fill="#00f5d4">asabcore.com <tspan fill="#64748b" font-weight="500">• Crafted by ASABCore Systems</tspan></text>
 
     <!-- Right: Licensing -->
     <text x="1120" y="22" text-anchor="end" font-family="monospace" font-size="11" fill="#64748b">100% PURE PYTHON • GNU GPLv3</text>
