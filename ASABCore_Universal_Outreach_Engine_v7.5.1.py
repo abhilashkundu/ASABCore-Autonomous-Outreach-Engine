@@ -2520,7 +2520,7 @@ class HiddenStateManager:
                 meta_tag = f" | [{', '.join(summary_items)}]"
         self.log(f"DISPATCH_FAILURE: {clean} | Error: {error}{meta_tag}")
 
-    def record_bounces_to_unsuccessful_csv(self, bounces, current_source_file=""):
+    def record_bounces_to_unsuccessful_csv(self, bounces, current_source_file="", source_batch=""):
         """Appends bounced leads to unsuccessful.csv and suppresses them permanently."""
         if not bounces:
             return 0
@@ -2541,34 +2541,60 @@ class HiddenStateManager:
 
         new_entries = []
         for b in bounces:
-            for recipient in b["failed_recipients"]:
+            # Safely extract recipients across multiple data schemas
+            recipients = []
+            if isinstance(b, str):
+                recipients = [b]
+                b = {}
+            elif isinstance(b, dict):
+                if "failed_recipients" in b:
+                    fr = b["failed_recipients"]
+                    if isinstance(fr, (list, tuple, set)):
+                        recipients.extend(fr)
+                    elif isinstance(fr, str):
+                        recipients.append(fr)
+                if b.get("email"):
+                    recipients.append(b["email"])
+                if b.get("recipient"):
+                    recipients.append(b["recipient"])
+                if b.get("failed_recipient"):
+                    recipients.append(b["failed_recipient"])
+
+            seen_in_b = set()
+            for recipient in recipients:
+                if not recipient or not isinstance(recipient, str) or "@" not in recipient:
+                    continue
                 r_clean = recipient.strip().lower()
-                if r_clean and r_clean not in existing_bounces:
-                    existing_bounces.add(r_clean)
-                    reason = b.get("reason", "Permanent delivery failure")
-                    source = current_source_file or b.get("source_file", "unknown")
-                    bounce_date = b.get("date", time.strftime("%Y-%m-%d %H:%M:%S"))
+                if r_clean in seen_in_b or r_clean in existing_bounces:
+                    continue
+                seen_in_b.add(r_clean)
+                existing_bounces.add(r_clean)
 
-                    lead_meta = self.sent_recipients.get(r_clean, {}).get("metadata", {})
-                    meta_str = "; ".join(f"{k}={v}" for k, v in lead_meta.items()) if lead_meta else ""
-                    new_entries.append({
-                        "failed_recipient": r_clean,
-                        "subject": b.get("subject", "Unknown"),
-                        "reason": reason,
-                        "bounce_date": bounce_date,
-                        "source_file": source,
-                        "metadata": meta_str
-                    })
+                reason = b.get("reason", "Permanent delivery failure")
+                source = current_source_file or source_batch or b.get("source_file", "unknown")
+                bounce_date = b.get("date", time.strftime("%Y-%m-%d %H:%M:%S"))
+                subj = b.get("subject") or b.get("orig_subject") or "Delivery Failure"
 
-                    # Permanently suppress
-                    self.suppress_recipient(r_clean, reason, source)
+                lead_meta = self.sent_recipients.get(r_clean, {}).get("metadata", {})
+                meta_str = "; ".join(f"{k}={v}" for k, v in lead_meta.items()) if lead_meta else ""
+                new_entries.append({
+                    "failed_recipient": r_clean,
+                    "subject": subj,
+                    "reason": reason,
+                    "bounce_date": bounce_date,
+                    "source_file": source,
+                    "metadata": meta_str
+                })
 
-                    # Also log in hidden failed_recipients
-                    self.failed_recipients[r_clean] = {
-                        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-                        "error": reason,
-                        "source_file": source
-                    }
+                # Permanently suppress
+                self.suppress_recipient(r_clean, reason, source)
+
+                # Also log in hidden failed_recipients
+                self.failed_recipients[r_clean] = {
+                    "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "error": reason,
+                    "source_file": source
+                }
 
         if new_entries:
             mode = "a" if file_exists else "w"
@@ -2972,6 +2998,7 @@ class UniversalInboxAuditor:
         self.custom_port = custom_port
         self.active_server = None
         self.imap_conn = None
+        self.client = None
 
     def connect(self):
         domain = self.username.split("@")[-1] if "@" in self.username else ""
@@ -2992,10 +3019,81 @@ class UniversalInboxAuditor:
                 conn.login(self.username, self.password)
                 self.active_server = f"{host}:{port} (SSL)"
                 self.imap_conn = conn
+                self.client = conn
                 return True
             except Exception:
                 continue
         return False
+
+
+    def _parse_bounce_message(self, msg):
+        """Extracts failed recipient addresses, failure reason, and original subject from a bounce notification message."""
+        subj = msg.get("Subject", "")
+        date_str = msg.get("Date", "")
+        body_text = ""
+        if msg.is_multipart():
+            for part in msg.walk():
+                ctype = part.get_content_type()
+                cdispo = str(part.get("Content-Disposition"))
+                if ctype in ["text/plain", "message/delivery-status", "text/rfc822-headers"] and "attachment" not in cdispo:
+                    try:
+                        payload = part.get_payload(decode=True)
+                        if payload:
+                            body_text += "\n" + payload.decode(errors="ignore")
+                    except Exception:
+                        pass
+        else:
+            try:
+                payload = msg.get_payload(decode=True)
+                if payload:
+                    body_text = payload.decode(errors="ignore")
+            except Exception:
+                pass
+
+        failed_emails = set()
+        m_fail = RE_BOUNCE_FAIL_BLOCK.search(body_text)
+        if m_fail:
+            failed_emails.add(m_fail.group(1).lower().strip())
+
+        for bullet_match in RE_BOUNCE_BULLETS.finditer(body_text):
+            cand = bullet_match.group(1).lower().strip()
+            if "@" in cand and not cand.endswith(".secureserver.net") and not cand.endswith(".titan.email"):
+                failed_emails.add(cand)
+
+        m_final = RE_BOUNCE_FINAL_RECIP.search(body_text)
+        if m_final:
+            cand = m_final.group(1).lower().strip()
+            if "@" in cand:
+                failed_emails.add(cand)
+
+        m_transcript = RE_BOUNCE_TO_TRANSCRIPT.search(body_text)
+        if m_transcript:
+            failed_emails.add(m_transcript.group(1).lower().strip())
+
+        if self.username and self.username.lower() in failed_emails:
+            failed_emails.remove(self.username.lower())
+
+        if not failed_emails:
+            return None
+
+        m_reason = RE_BOUNCE_REASON.search(body_text)
+        reason_clean = m_reason.group(1).strip().replace("\n", " ") if m_reason else "Delivery status notification: failure"
+        m_diag = RE_BOUNCE_DIAG.search(body_text)
+        if m_diag:
+            reason_clean += " | " + m_diag.group(1).strip()
+
+        m_orig_subj = RE_BOUNCE_SUBJ.search(body_text)
+        orig_subj = m_orig_subj.group(1).strip() if m_orig_subj else subj
+
+        return {
+            "recipient": list(failed_emails)[0],
+            "failed_recipients": list(failed_emails),
+            "email": list(failed_emails)[0],
+            "reason": reason_clean[:220],
+            "subject": orig_subj[:100],
+            "orig_subject": orig_subj[:100],
+            "date": date_str
+        }
 
     def close(self):
         if self.imap_conn:
@@ -3008,6 +3106,7 @@ class UniversalInboxAuditor:
             except Exception:
                 pass
             self.imap_conn = None
+            self.client = None
 
     def sweep_historical_delivery_failures(self, state_manager):
         """
@@ -3109,7 +3208,7 @@ class UniversalInboxAuditor:
             return {"bounces": [], "auto_replies": [], "human_replies": []}, "Not connected to IMAP"
 
         sent_set = {s.lower().strip() for s in (sent_recipients_set or set())}
-        interactions = {"bounces": [], "auto_replies": [], "human_replies": []}
+        interactions = {"bounces": [], "auto_replies": [], "human_replies": [], "replies": []}
 
         try:
             self.client.select("INBOX")
@@ -3188,11 +3287,14 @@ class UniversalInboxAuditor:
                             is_human_reply = True
 
                     if is_human_reply:
-                        interactions["human_replies"].append({
+                        reply_item = {
                             "sender": sender_email or sender,
                             "subject": subject,
-                            "date": datetime.now().isoformat()
-                        })
+                            "date": datetime.now().isoformat(),
+                            "snippet": ""
+                        }
+                        interactions["human_replies"].append(reply_item)
+                        interactions["replies"].append(reply_item)
 
                 except Exception:
                     continue
@@ -3317,8 +3419,11 @@ class UniversalInboxAuditor:
                     if bad_email and "@" in bad_email and bad_email != self.username.lower():
                         bounces.append({
                             "email": bad_email,
+                            "recipient": bad_email,
+                            "failed_recipients": [bad_email],
                             "reason": reason_clean[:220],
                             "orig_subject": orig_subj[:100],
+                            "subject": orig_subj[:100],
                             "date": date_str,
                             "source_file": source_file_name
                         })
@@ -3642,6 +3747,76 @@ class UniversalOutreachDispatcher:
                     pass
 
         return False
+
+
+    def _parse_bounce_message(self, msg):
+        """Extracts failed recipient addresses, failure reason, and original subject from a bounce notification message."""
+        subj = msg.get("Subject", "")
+        date_str = msg.get("Date", "")
+        body_text = ""
+        if msg.is_multipart():
+            for part in msg.walk():
+                ctype = part.get_content_type()
+                cdispo = str(part.get("Content-Disposition"))
+                if ctype in ["text/plain", "message/delivery-status", "text/rfc822-headers"] and "attachment" not in cdispo:
+                    try:
+                        payload = part.get_payload(decode=True)
+                        if payload:
+                            body_text += "\n" + payload.decode(errors="ignore")
+                    except Exception:
+                        pass
+        else:
+            try:
+                payload = msg.get_payload(decode=True)
+                if payload:
+                    body_text = payload.decode(errors="ignore")
+            except Exception:
+                pass
+
+        failed_emails = set()
+        m_fail = RE_BOUNCE_FAIL_BLOCK.search(body_text)
+        if m_fail:
+            failed_emails.add(m_fail.group(1).lower().strip())
+
+        for bullet_match in RE_BOUNCE_BULLETS.finditer(body_text):
+            cand = bullet_match.group(1).lower().strip()
+            if "@" in cand and not cand.endswith(".secureserver.net") and not cand.endswith(".titan.email"):
+                failed_emails.add(cand)
+
+        m_final = RE_BOUNCE_FINAL_RECIP.search(body_text)
+        if m_final:
+            cand = m_final.group(1).lower().strip()
+            if "@" in cand:
+                failed_emails.add(cand)
+
+        m_transcript = RE_BOUNCE_TO_TRANSCRIPT.search(body_text)
+        if m_transcript:
+            failed_emails.add(m_transcript.group(1).lower().strip())
+
+        if self.username and self.username.lower() in failed_emails:
+            failed_emails.remove(self.username.lower())
+
+        if not failed_emails:
+            return None
+
+        m_reason = RE_BOUNCE_REASON.search(body_text)
+        reason_clean = m_reason.group(1).strip().replace("\n", " ") if m_reason else "Delivery status notification: failure"
+        m_diag = RE_BOUNCE_DIAG.search(body_text)
+        if m_diag:
+            reason_clean += " | " + m_diag.group(1).strip()
+
+        m_orig_subj = RE_BOUNCE_SUBJ.search(body_text)
+        orig_subj = m_orig_subj.group(1).strip() if m_orig_subj else subj
+
+        return {
+            "recipient": list(failed_emails)[0],
+            "failed_recipients": list(failed_emails),
+            "email": list(failed_emails)[0],
+            "reason": reason_clean[:220],
+            "subject": orig_subj[:100],
+            "orig_subject": orig_subj[:100],
+            "date": date_str
+        }
 
     def close(self):
         if self.connection:
@@ -5290,16 +5465,19 @@ def run_autonomous_outreach(
                     custom_port=custom_imap[1] if custom_imap else 993
                 )
                 if inbox_auditor.connect():
-                    res = inbox_auditor.audit_inbox_interactions(state.sent_recipients, source_file_name=filename)
-                    if res.get("bounces"):
-                        new_logged = state.record_bounces_to_unsuccessful_csv(res["bounces"], filename)
-                        print(f"[✓] Harvested {len(res['bounces'])} bounce(s): {new_logged} newly added to suppression & purged.")
-                    if res.get("replies"):
-                        for rep in res["replies"]:
-                            state.record_human_reply(rep["sender"], rep["subject"], filename, rep.get("snippet", ""))
-                        print(f"🎉 Received {len(res['replies'])} new prospect reply(ies)! Logged to '{state.replies_csv_path}'.")
-                    if not res.get("bounces") and not res.get("replies"):
-                        print(f"[✓] Inbox scan clean: No bounces or unread replies detected.")
+                    res, err = inbox_auditor.audit_inbox_interactions(state.sent_recipients, source_file_name=filename)
+                    if isinstance(res, dict):
+                        b_list = res.get("bounces", [])
+                        r_list = res.get("human_replies", []) or res.get("replies", [])
+                        if b_list:
+                            new_logged = state.record_bounces_to_unsuccessful_csv(b_list, filename)
+                            print(f"[✓] Harvested {len(b_list)} bounce(s): {new_logged} newly added to suppression & purged.")
+                        if r_list:
+                            for rep in r_list:
+                                state.record_human_reply(rep.get("sender", "unknown"), rep.get("subject", "No subject"), filename, rep.get("snippet", ""))
+                            print(f"🎉 Received {len(r_list)} new prospect reply(ies)! Logged to '{state.replies_csv_path}'.")
+                        if not b_list and not r_list:
+                            print(f"[✓] Inbox scan clean: No bounces or unread replies detected.")
                     inbox_auditor.close()
                 else:
                     print(f"[!] IMAP warning: Could not connect to inbox for post-batch scan.")
