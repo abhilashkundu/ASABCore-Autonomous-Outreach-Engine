@@ -1894,6 +1894,8 @@ class LocalWebDashboard:
     remaining the rock-solid single source of truth.
     """
 
+    _active_instance = None
+
     def __init__(self, port=8080, base_dir="."):
         self.preferred_port = port
         self.port = port
@@ -1908,21 +1910,91 @@ class LocalWebDashboard:
         hot_path = os.path.join(self.base_dir, "hot_leads.csv")
         unsucc_path = os.path.join(self.base_dir, UNSUCCESSFUL_CSV_NAME)
 
-        total_sent = 0
+        sent_ledger = []
         if os.path.exists(sent_path):
             try:
                 with open(sent_path, "r", encoding="utf-8") as f:
-                    total_sent = len(json.load(f))
+                    data = json.load(f)
+                if isinstance(data, dict):
+                    for email, info in data.items():
+                        if isinstance(info, dict):
+                            sent_ledger.append({
+                                "email": email,
+                                "subject": info.get("subject", "Outreach Message"),
+                                "time": info.get("timestamp", "N/A"),
+                                "source": info.get("source_file", "leads_list"),
+                                "status": "DELIVERED"
+                            })
+                        else:
+                            sent_ledger.append({
+                                "email": email,
+                                "subject": "Outreach Message",
+                                "time": str(info),
+                                "source": "leads_list",
+                                "status": "DELIVERED"
+                            })
+                elif isinstance(data, list):
+                    for x in data:
+                        sent_ledger.append({
+                            "email": str(x),
+                            "subject": "Outreach Message",
+                            "time": "N/A",
+                            "source": "leads_list",
+                            "status": "DELIVERED"
+                        })
             except Exception:
                 pass
 
-        total_bounces = 0
+        rejected_ledger = []
+        seen_rejected = set()
+        if os.path.exists(unsucc_path):
+            try:
+                with open(unsucc_path, "r", encoding="utf-8") as f:
+                    reader = csv.DictReader(f)
+                    for r in reader:
+                        email = (r.get("failed_recipient") or r.get("recipient") or "").strip().lower()
+                        if email and email not in seen_rejected:
+                            seen_rejected.add(email)
+                            rejected_ledger.append({
+                                "email": email,
+                                "subject": r.get("subject", "N/A"),
+                                "reason": r.get("reason", "delivery_failure"),
+                                "time": r.get("bounce_date", "N/A"),
+                                "source": r.get("source_file", UNSUCCESSFUL_CSV_NAME),
+                                "category": "REJECTED"
+                            })
+            except Exception:
+                pass
+
         if os.path.exists(supp_path):
             try:
                 with open(supp_path, "r", encoding="utf-8") as f:
-                    total_bounces = len(json.load(f))
+                    supp = json.load(f)
+                if isinstance(supp, dict):
+                    for email, info in supp.items():
+                        clean = email.strip().lower()
+                        if clean not in seen_rejected:
+                            seen_rejected.add(clean)
+                            reason = info.get("reason", "suppressed") if isinstance(info, dict) else str(info)
+                            date = info.get("date", "N/A") if isinstance(info, dict) else "N/A"
+                            src = info.get("source", "suppression_list") if isinstance(info, dict) else "suppression_list"
+                            rejected_ledger.append({
+                                "email": clean,
+                                "subject": "N/A",
+                                "reason": reason,
+                                "time": date,
+                                "source": src,
+                                "category": "SUPPRESSED"
+                            })
             except Exception:
                 pass
+
+        # Sort newest first
+        sent_ledger = sent_ledger[::-1]
+        rejected_ledger = rejected_ledger[::-1]
+        total_sent = len(sent_ledger)
+        total_bounces = len(rejected_ledger)
+        delivery_rate = round((total_sent / (total_sent + total_bounces) * 100), 1) if (total_sent + total_bounces) > 0 else 100.0
 
         hot_leads = []
         if os.path.exists(hot_path):
@@ -1932,11 +2004,15 @@ class LocalWebDashboard:
                     next(reader, None)
                     for row in reader:
                         if len(row) >= 5:
-                            hot_leads.append({"time": row[0], "sender": row[1], "intent": row[2] if len(row) > 2 else "HOT", "subject": row[3], "snippet": row[4]})
+                            hot_leads.append({
+                                "time": row[0],
+                                "sender": row[1],
+                                "intent": row[2] if len(row) > 2 else "HOT",
+                                "subject": row[3],
+                                "snippet": row[4]
+                            })
             except Exception:
                 pass
-
-        delivery_rate = round((total_sent / (total_sent + total_bounces) * 100), 1) if (total_sent + total_bounces) > 0 else 100.0
 
         return {
             "version": CURRENT_VERSION,
@@ -1957,12 +2033,19 @@ class LocalWebDashboard:
             "total_bounces": total_bounces,
             "delivery_rate": delivery_rate,
             "hot_leads_count": len(hot_leads),
-            "recent_hot_leads": hot_leads[-8:],
-            "recent_logs": EngineRuntimeState.recent_logs[-25:],
+            "recent_hot_leads": hot_leads[-50:],
+            "sent_ledger": sent_ledger[:250],
+            "rejected_ledger": rejected_ledger[:250],
+            "recent_logs": EngineRuntimeState.recent_logs[-35:],
             "timestamp": datetime.now(timezone.utc).isoformat()
         }
 
     def start_background(self):
+        if LocalWebDashboard._active_instance and LocalWebDashboard._active_instance.server:
+            self.port = LocalWebDashboard._active_instance.port
+            self.server = LocalWebDashboard._active_instance.server
+            return
+
         from http.server import HTTPServer, BaseHTTPRequestHandler
         import threading
 
@@ -1998,17 +2081,23 @@ class LocalWebDashboard:
                     self.wfile.write(json.dumps(parent._gather_metrics()).encode("utf-8"))
                     return
 
-                metrics = parent._gather_metrics()
-                rows = []
-                for r in metrics.get('recent_hot_leads', []):
-                    t = r['time'][:16]
-                    s = r['sender']
-                    sub = r['subject']
-                    snip = r['snippet']
-                    rows.append(f"<tr><td>{t}</td><td><b>{s}</b></td><td>{sub}</td><td><span class='tag-hot'>HOT_LEAD</span></td><td style='color:#cbd5e1;'>{snip}</td></tr>")
-                table_html = "".join(rows) if rows else "<tr><td colspan='5' style='color:#64748b; text-align:center; padding: 24px;'>No inbound prospect replies recorded yet. Awaiting live responses.</td></tr>"
+                if self.path == "/api/sent_ledger":
+                    m = parent._gather_metrics()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    self.wfile.write(json.dumps(m.get("sent_ledger", [])).encode("utf-8"))
+                    return
 
-                log_lines = "<br>".join(metrics.get("recent_logs", ["Engine online. Standby."]))
+                if self.path == "/api/rejected_ledger":
+                    m = parent._gather_metrics()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    self.wfile.write(json.dumps(m.get("rejected_ledger", [])).encode("utf-8"))
+                    return
 
                 html = """<!DOCTYPE html>
 <html lang="en">
@@ -2016,7 +2105,7 @@ class LocalWebDashboard:
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ASABCore Autonomous Intelligence Hub</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2307090e'/%3E%3Crect x='1' y='1' width='62' height='62' rx='13' fill='none' stroke='%2300f5d4' stroke-width='1.5' stroke-opacity='0.3'/%3E%3Ctext x='50%25' y='54%25' font-family='-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif' font-weight='900' font-size='20' fill='%23ffffff' text-anchor='middle' dominant-baseline='middle'%3EASAB%3Ctspan fill='%2300f5d4'%3E.%3C/tspan%3E%3C/text%3E%3C/svg%3E">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <style>
     :root {
       --bg: #07090e;
@@ -2039,19 +2128,13 @@ class LocalWebDashboard:
       margin: 0; padding: 24px 16px;
       min-height: 100vh;
     }
-    .app-shell { max-width: 1100px; margin: 0 auto; }
+    .app-shell { max-width: 1140px; margin: 0 auto; }
     .nav {
       display: flex; justify-content: space-between; align-items: center;
       padding: 14px 20px; background: var(--card-bg); backdrop-filter: blur(12px);
       border: 1px solid var(--border); border-radius: 16px; margin-bottom: 20px;
     }
     .brand { display: flex; align-items: center; gap: 12px; }
-    .brand-icon-hidden {
-      width: 34px; height: 34px; border-radius: 10px;
-      background: linear-gradient(135deg, var(--accent-blue), var(--accent-purple));
-      display: flex; align-items: center; justify-content: center; font-weight: 900; color: #000; font-size: 18px;
-    }
-    .brand-title { font-size: 17px; font-weight: 800; letter-spacing: -0.3px; color: #fff; }
     .status-pill {
       display: inline-flex; align-items: center; gap: 8px;
       background: rgba(16, 185, 129, 0.15); color: #34d399;
@@ -2085,7 +2168,7 @@ class LocalWebDashboard:
     .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 20px; }
     .metric-card {
       background: var(--card-bg); border: 1px solid var(--border-subtle);
-      border-radius: 16px; padding: 20px; transition: transform 0.2s, border-color 0.2s;
+      border-radius: 16px; padding: 20px; cursor: pointer; transition: transform 0.2s, border-color 0.2s;
     }
     .metric-card:hover { transform: translateY(-2px); border-color: var(--accent-blue); }
     .metric-label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.8px; color: var(--text-muted); margin-bottom: 8px; }
@@ -2096,12 +2179,41 @@ class LocalWebDashboard:
       background: var(--card-bg); border: 1px solid var(--border-subtle);
       border-radius: 16px; padding: 22px; margin-bottom: 20px;
     }
-    .panel-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+    .panel-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 12px; }
     .panel-title { font-size: 16px; font-weight: 700; margin: 0; display: flex; align-items: center; gap: 8px; }
+
+    /* Tabs Styling */
+    .tabs-nav { display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--border-subtle); padding-bottom: 12px; flex-wrap: wrap; }
+    .tab-btn {
+      background: #111827; border: 1px solid #1f2937; color: var(--text-muted);
+      padding: 8px 16px; border-radius: 10px; font-size: 13px; font-weight: 600; cursor: pointer; transition: all 0.2s;
+    }
+    .tab-btn:hover { border-color: var(--accent-blue); color: #fff; }
+    .tab-btn.active {
+      background: rgba(0, 245, 212, 0.15); border-color: var(--accent-blue); color: var(--accent-blue);
+    }
+    .tab-btn-red.active {
+      background: rgba(244, 63, 94, 0.15); border-color: var(--red); color: var(--red);
+    }
+
+    .filter-row {
+      display: flex; gap: 12px; align-items: center; margin-bottom: 16px;
+    }
+    .search-input {
+      flex: 1; background: #0b0f19; border: 1px solid #1e293b; border-radius: 10px;
+      padding: 8px 14px; font-size: 13px; color: #fff; outline: none; transition: border-color 0.2s;
+    }
+    .search-input:focus { border-color: var(--accent-blue); }
+
     table { width: 100%; border-collapse: collapse; font-size: 13px; }
     th { text-align: left; padding: 10px 12px; color: var(--text-muted); border-bottom: 1px solid var(--border-subtle); font-weight: 600; }
     td { padding: 12px; border-bottom: 1px solid rgba(255,255,255,0.05); }
     .tag-hot { background: rgba(244, 63, 94, 0.15); color: #fb7185; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 11px; }
+    .tag-sent { background: rgba(16, 185, 129, 0.15); color: #34d399; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 11px; }
+    .tag-rejected { background: rgba(244, 63, 94, 0.15); color: #f43f5e; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 11px; }
+    .tag-suppressed { background: rgba(245, 158, 11, 0.15); color: #fbbf24; padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 11px; }
+
+    .empty-state { text-align: center; color: var(--text-muted); padding: 32px 16px; font-size: 13px; }
 
     .console-box {
       background: #020617; border: 1px solid #1e293b; border-radius: 12px;
@@ -2110,6 +2222,10 @@ class LocalWebDashboard:
     }
   </style>
   <script>
+    let currentTab = 'sent';
+    let filterQuery = '';
+    let telemetryData = null;
+
     async function sendAction(action, payload={}) {
       try {
         await fetch('/api/action', {
@@ -2117,26 +2233,113 @@ class LocalWebDashboard:
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({action: action, ...payload})
         });
-        refreshTelemetry();
+        refreshTelemetry(true);
       } catch (e) {
         alert('Action error: ' + e);
       }
     }
 
-    async function refreshTelemetry() {
+    function setTab(tab) {
+      currentTab = tab;
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      const btn = document.getElementById('tab-btn-' + tab);
+      if (btn) {
+        btn.classList.add('active');
+      }
+      renderActiveTable();
+    }
+
+    function onSearchFilter() {
+      filterQuery = (document.getElementById('ledger-search').value || '').toLowerCase().trim();
+      renderActiveTable();
+    }
+
+    function renderActiveTable() {
+      if (!telemetryData) return;
+      const container = document.getElementById('ledger-table-container');
+
+      if (currentTab === 'hot') {
+        const list = (telemetryData.recent_hot_leads || []).filter(r => {
+          if (!filterQuery) return true;
+          return (r.sender || '').toLowerCase().includes(filterQuery) ||
+                 (r.subject || '').toLowerCase().includes(filterQuery) ||
+                 (r.snippet || '').toLowerCase().includes(filterQuery);
+        });
+        if (list.length === 0) {
+          container.innerHTML = '<div class="empty-state">No inbound prospect replies recorded yet. Awaiting live responses.</div>';
+          return;
+        }
+        let html = '<table><thead><tr><th>Time (UTC)</th><th>Prospect</th><th>Subject</th><th>Intent</th><th>Message Preview</th></tr></thead><tbody>';
+        list.forEach(r => {
+          const t = r.time ? r.time.slice(0, 16) : 'N/A';
+          html += `<tr><td>${t}</td><td><b style="color:#fff;">${r.sender}</b></td><td>${r.subject}</td><td><span class="tag-hot">HOT</span></td><td style="color:#cbd5e1;">${r.snippet}</td></tr>`;
+        });
+        html += '</tbody></table>';
+        container.innerHTML = html;
+
+      } else if (currentTab === 'sent') {
+        const list = (telemetryData.sent_ledger || []).filter(r => {
+          if (!filterQuery) return true;
+          return (r.email || '').toLowerCase().includes(filterQuery) ||
+                 (r.subject || '').toLowerCase().includes(filterQuery) ||
+                 (r.source || '').toLowerCase().includes(filterQuery);
+        });
+        if (list.length === 0) {
+          container.innerHTML = '<div class="empty-state">No dispatched leads recorded yet. Dispatches appear here in real time.</div>';
+          return;
+        }
+        let html = '<table><thead><tr><th>Timestamp</th><th>Recipient</th><th>Subject Line</th><th>Source Batch</th><th>Status</th></tr></thead><tbody>';
+        list.forEach(r => {
+          html += `<tr><td>${r.time}</td><td><b style="color:#00f5d4;">${r.email}</b></td><td>${r.subject}</td><td style="color:#94a3b8; font-family:monospace;">${r.source}</td><td><span class="tag-sent">✓ DELIVERED</span></td></tr>`;
+        });
+        html += '</tbody></table>';
+        container.innerHTML = html;
+
+      } else if (currentTab === 'rejected') {
+        const list = (telemetryData.rejected_ledger || []).filter(r => {
+          if (!filterQuery) return true;
+          return (r.email || '').toLowerCase().includes(filterQuery) ||
+                 (r.reason || '').toLowerCase().includes(filterQuery) ||
+                 (r.source || '').toLowerCase().includes(filterQuery);
+        });
+        if (list.length === 0) {
+          container.innerHTML = '<div class="empty-state">Zero rejections or bounces recorded. Mail deliverability is clean!</div>';
+          return;
+        }
+        let html = '<table><thead><tr><th>Timestamp</th><th>Recipient</th><th>Rejection Reason</th><th>Source Batch</th><th>Action Taken</th></tr></thead><tbody>';
+        list.forEach(r => {
+          const isBounce = r.reason && (r.reason.includes('bounce') || r.reason.includes('550'));
+          const tagClass = isBounce ? 'tag-rejected' : 'tag-suppressed';
+          const tagTxt = isBounce ? '❌ BOUNCED' : '⚠️ REJECTED';
+          html += `<tr><td>${r.time}</td><td><b style="color:#f43f5e;">${r.email}</b></td><td style="color:#fbbf24; font-family:monospace;">${r.reason}</td><td style="color:#94a3b8; font-family:monospace;">${r.source}</td><td><span class="${tagClass}">${tagTxt}</span></td></tr>`;
+        });
+        html += '</tbody></table>';
+        container.innerHTML = html;
+      }
+    }
+
+    async function refreshTelemetry(force=false) {
       try {
         const res = await fetch('/api/stats');
         if (res.ok) {
           const d = await res.json();
+          telemetryData = d;
+
           document.getElementById('val-sent').innerText = d.total_sent;
           document.getElementById('val-rate').innerText = d.delivery_rate + '%';
           document.getElementById('val-bounces').innerText = d.total_bounces;
           document.getElementById('val-hot').innerText = d.hot_leads_count;
-          
+
+          document.getElementById('count-hot').innerText = d.hot_leads_count;
+          document.getElementById('count-sent').innerText = d.total_sent;
+          document.getElementById('count-rejected').innerText = d.total_bounces;
+
           document.getElementById('lead-progress-txt').innerText = d.current_lead_idx + ' / ' + d.total_leads + ' (' + d.progress_pct + '%)';
           document.getElementById('lead-progress-bar').style.width = d.progress_pct + '%';
-          document.getElementById('current-lead-lbl').innerText = d.current_recipient !== 'None' ? d.current_recipient : 'Idle / Standby';
-          document.getElementById('active-mode-lbl').innerText = d.mode.toUpperCase() + ' (' + d.speed_mode.toUpperCase() + ')';
+          
+          const leadLabel = (d.current_recipient && d.current_recipient !== 'None') ? d.current_recipient : (d.status === 'running' ? 'Active Dispatch' : 'Idle / Standby');
+          document.getElementById('current-lead-lbl').innerText = leadLabel;
+          document.getElementById('active-mode-lbl').innerText = (d.status || 'IDLE').toUpperCase() + ' • ' + (d.mode || 'LIVE').toUpperCase() + ' (' + (d.speed_mode || 'BALANCED').toUpperCase() + ')';
 
           const clamPill = document.getElementById('clamshell-pill');
           if (clamPill && d.clamshell_closed !== undefined) {
@@ -2173,10 +2376,15 @@ class LocalWebDashboard:
             cBox.innerHTML = d.recent_logs.join('<br>');
             cBox.scrollTop = cBox.scrollHeight;
           }
+
+          renderActiveTable();
         }
       } catch (e) {}
     }
-    setInterval(refreshTelemetry, 2000);
+
+    // Auto-update every 1.5 seconds automatically
+    setInterval(() => refreshTelemetry(false), 1500);
+    window.addEventListener('DOMContentLoaded', () => refreshTelemetry(true));
   </script>
 </head>
 <body>
@@ -2198,19 +2406,19 @@ class LocalWebDashboard:
         <a href="https://asabcore.com" target="_blank" rel="noopener noreferrer" class="btn btn-opt" style="text-decoration: none; display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; font-size: 12px; border-color: rgba(0, 245, 212, 0.4); color: #00f5d4;">
           <span>🌐</span> <span>asabcore.com</span> ↗
         </a>
-        <div class="status-pill"><div class="pulse-dot"></div> <span id="active-mode-lbl">TERMINAL SYNCED</span></div>
+        <div class="status-pill"><div class="pulse-dot"></div> <span id="active-mode-lbl">SYNCING...</span></div>
         <div id="clamshell-pill" class="status-pill" style="border-color: rgba(0, 245, 212, 0.3); background: rgba(0, 245, 212, 0.1); color: #00f5d4; display: none;"><span id="clamshell-icon">💻</span> <span id="clamshell-txt">Lid Open (100%)</span></div>
       </div>
     </div>
 
     <div class="control-bar">
       <div>
-        <span style="font-size: 13px; color: var(--text-muted); margin-right: 8px;">Active Lead:</span>
+        <span style="font-size: 13px; color: var(--text-muted); margin-right: 8px;">Current State:</span>
         <b id="current-lead-lbl" style="font-family: monospace; color: var(--accent-blue);">__CURRENT_LEAD__</b>
       </div>
       <div style="display: flex; gap: 8px;">
         <button id="btn-pause-toggle" class="btn btn-pause" onclick="sendAction('pause')">⏸ Pause Outreach</button>
-        <button class="btn btn-opt" onclick="sendAction('set_speed', {speed: 'relaxed'})">Relaxed</button>
+        <button class="btn btn-opt" onclick="sendAction('set_speed', {speed: 'safe'})">Safe</button>
         <button class="btn btn-opt" onclick="sendAction('set_speed', {speed: 'balanced'})">Balanced</button>
         <button class="btn btn-opt" onclick="sendAction('set_speed', {speed: 'turbo'})">Turbo</button>
       </div>
@@ -2227,37 +2435,41 @@ class LocalWebDashboard:
     </div>
 
     <div class="grid">
-      <div class="metric-card">
-        <div class="metric-label">Total Dispatched</div>
+      <div class="metric-card" onclick="setTab('sent')">
+        <div class="metric-label">Total Dispatched (Click to View)</div>
         <div class="metric-val c-blue" id="val-sent">__SENT__</div>
       </div>
       <div class="metric-card">
         <div class="metric-label">Clean Delivery Rate</div>
         <div class="metric-val c-green" id="val-rate">__RATE__%</div>
       </div>
-      <div class="metric-card">
-        <div class="metric-label">Bounces Protected</div>
+      <div class="metric-card" onclick="setTab('rejected')">
+        <div class="metric-label">Bounces & Rejected (Click to View)</div>
         <div class="metric-val c-red" id="val-bounces">__BOUNCES__</div>
       </div>
-      <div class="metric-card">
-        <div class="metric-label">🔥 Hot Prospect Replies</div>
+      <div class="metric-card" onclick="setTab('hot')">
+        <div class="metric-label">🔥 Hot Replies (Click to View)</div>
         <div class="metric-val c-green" id="val-hot">__HOT__</div>
       </div>
     </div>
 
     <div class="panel">
       <div class="panel-header">
-        <h3 class="panel-title">🔥 Live Prospect Triage & High-Intent Leads</h3>
-        <span style="font-size: 12px; color: var(--text-muted);">Real-time semantic intent triage</span>
+        <div class="tabs-nav">
+          <button id="tab-btn-sent" class="tab-btn active" onclick="setTab('sent')">✓ Sent Outreach Ledger (<span id="count-sent">__SENT__</span>)</button>
+          <button id="tab-btn-rejected" class="tab-btn tab-btn-red" onclick="setTab('rejected')">❌ Rejected & Bounces (<span id="count-rejected">__BOUNCES__</span>)</button>
+          <button id="tab-btn-hot" class="tab-btn" onclick="setTab('hot')">🔥 Hot Prospect Replies (<span id="count-hot">__HOT__</span>)</button>
+        </div>
+        <button class="btn btn-opt" onclick="refreshTelemetry(true)" style="padding: 6px 14px; font-size: 12px;">🔄 Refresh Now</button>
       </div>
-      <table>
-        <thead>
-          <tr><th>Timestamp (UTC)</th><th>Prospect</th><th>Subject</th><th>Intent</th><th>Message Preview</th></tr>
-        </thead>
-        <tbody>
-          __TABLE_ROWS__
-        </tbody>
-      </table>
+
+      <div class="filter-row">
+        <input id="ledger-search" class="search-input" type="text" placeholder="🔍 Instant search by recipient email, subject, or reason..." oninput="onSearchFilter()">
+      </div>
+
+      <div id="ledger-table-container">
+        <div class="empty-state">Loading live telemetry...</div>
+      </div>
     </div>
 
     <div class="panel">
@@ -2282,7 +2494,7 @@ class LocalWebDashboard:
     </footer>
   </div>
 </body>
-</html>""".replace("__VERSION__", str(metrics['version'])).replace("__SENT__", str(metrics['total_sent'])).replace("__RATE__", str(metrics['delivery_rate'])).replace("__BOUNCES__", str(metrics['total_bounces'])).replace("__HOT__", str(metrics['hot_leads_count'])).replace("__TABLE_ROWS__", table_html).replace("__CONSOLE_LOGS__", log_lines).replace("__CURRENT_LEAD__", str(metrics['current_recipient'])).replace("__PROGRESS_TXT__", f"{metrics['current_lead_idx']} / {metrics['total_leads']} ({metrics['progress_pct']}%)").replace("__PROGRESS_PCT__", str(metrics['progress_pct']))
+</html>""".replace("__VERSION__", str(parent._gather_metrics()['version'])).replace("__SENT__", str(parent._gather_metrics()['total_sent'])).replace("__RATE__", str(parent._gather_metrics()['delivery_rate'])).replace("__BOUNCES__", str(parent._gather_metrics()['total_bounces'])).replace("__HOT__", str(parent._gather_metrics()['hot_leads_count'])).replace("__CONSOLE_LOGS__", "<br>".join(parent._gather_metrics().get("recent_logs", ["Engine online. Standby."]))).replace("__CURRENT_LEAD__", str(parent._gather_metrics()['current_recipient'])).replace("__PROGRESS_TXT__", f"{parent._gather_metrics()['current_lead_idx']} / {parent._gather_metrics()['total_leads']} ({parent._gather_metrics()['progress_pct']}%)").replace("__PROGRESS_PCT__", str(parent._gather_metrics()['progress_pct']))
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.end_headers()
@@ -2341,6 +2553,7 @@ class LocalWebDashboard:
         if server_bound:
             self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
             self.thread.start()
+            LocalWebDashboard._active_instance = self
             print(f"[*] ⚡ Localhost Web GUI active: http://localhost:{self.port} (Synchronized with terminal)")
             EngineRuntimeState.log(f"Web GUI server bound on http://127.0.0.1:{self.port}")
         else:
