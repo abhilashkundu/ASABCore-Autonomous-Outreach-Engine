@@ -25,6 +25,7 @@
 3. **Official [asabcore.com](https://asabcore.com) Integration**: Deep branding synchronization across terminal banners, startup intro sequences, setup wizard, and localhost telemetry cockpit.
 4. **Synced Web GUI Portal**: Direct `🌐 asabcore.com ↗` navigation button, real-time live telemetry footer, and enhanced responsive controls.
 5. **Universal Python v7.5.1 Executable**: Upgraded standalone script `ASABCore_Universal_Outreach_Engine_v7.5.1.py` with refreshed integrity checks in `asabcore_brand_guard.py`.
+6. **macOS Closed-Lid Auto-Dim & Adaptive Brightness Curve**: On MacBooks, closing the lid automatically fades screen brightness to 0% (backlight off) via a smooth cosine S-curve to maximize battery longevity during background outreach, while opening the lid smoothly brightens the display back to the user's saved preference. Includes failsafe exit restoration.
 
 ---
 
